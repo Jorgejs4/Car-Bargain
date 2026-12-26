@@ -29,6 +29,9 @@ celery_app.conf.update(
     result_serializer="json",
     timezone="Europe/Madrid",
     enable_utc=True,
+    # Upstash gratis: 500.000 comandos al mes. Celery pregunta a la cola cada
+    # segundo (2,6 millones al mes); la espera larga recibe la tarea igual de rápido.
+    broker_transport_options={"polling_interval": 60},
 )
 
 # Cuatro turnos al día, con las tareas juntas. Neon se apaga tras 5 minutos sin
