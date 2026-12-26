@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import httpx
+import pytest
 from app.models import Listing, ListingSnapshot
 from app.services.raw_store import save_raw
 from scrapers.autoscout24.scraper import AutoScout24Scraper
@@ -632,3 +633,32 @@ def test_photo_sample_covers_the_whole_gallery() -> None:
     assert len(sample) == len(set(sample)) == 16
     assert int(sample[-1]) > 35
     assert _photo_sample(urls[:5]) == urls[:5]
+
+
+@pytest.mark.parametrize("cv_enabled", [True, False])
+def test_photos_are_only_downloaded_when_cv_is_enabled(monkeypatch, cv_enabled: bool) -> None:
+    from types import SimpleNamespace
+
+    from app.services.ingest import IngestResult
+    from workers import tasks
+
+    _patch_lock(monkeypatch)
+    photos: list[int] = []
+    texts: list[int] = []
+    monkeypatch.setattr(tasks.settings, "cv_enabled", cv_enabled)
+    monkeypatch.setattr(tasks, "SessionLocal", lambda: SimpleNamespace(commit=lambda: None, close=lambda: None))
+    monkeypatch.setattr(tasks, "ingest_listings", lambda *_: IngestResult(changed_listing_ids=[7]))
+    monkeypatch.setattr(tasks, "_publish_last_run", lambda *_: None)
+    monkeypatch.setattr(tasks.download_listing_images, "delay", photos.append)
+    monkeypatch.setattr(tasks.enrich_listing_text, "delay", texts.append)
+
+    tasks._run_scrape(
+        "autoscout24",
+        SimpleNamespace(run=lambda **_: []),
+        max_pages=1,
+        save_raw_response=False,
+        enqueue_image_downloads=True,
+    )
+
+    assert photos == ([7] if cv_enabled else [])
+    assert texts == [7]
