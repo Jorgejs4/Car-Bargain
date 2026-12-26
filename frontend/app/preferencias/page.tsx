@@ -8,7 +8,7 @@ import { FUEL_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
 
 type NumberKey =
   | "max_purchase_price" | "max_total_cost" | "min_profit" | "min_roi"
-  | "min_bargain_score" | "max_risk_score" | "max_mileage" | "year_min";
+  | "max_risk_score" | "max_mileage" | "year_min";
 
 function numOrNull(v: string): number | null {
   if (v === "" || v === undefined) return null;
@@ -147,10 +147,10 @@ function Preferences() {
       </Panel>
 
       <Panel title="Rentabilidad">
+        <p className="mb-4 text-sm text-muted">Margen: venta estimada en España menos la compra y la importación.</p>
         <div className="grid gap-4 sm:grid-cols-2">
           {number("min_profit", "Margen mínimo (€)", "500")}
           {number("min_roi", "Rentabilidad mínima (%)", "10", true)}
-          {number("min_bargain_score", "Rebaja mínima sobre su valor (%)", "15", true)}
           {number("max_risk_score", "Riesgo máximo (%)", "70", true)}
         </div>
       </Panel>

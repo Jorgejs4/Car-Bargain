@@ -31,21 +31,26 @@ export function parseFilters(params: SearchParams, defaultSort: string): Listing
     transmission: str(params.transmission),
     seller_type: str(params.seller_type),
     region: str(params.region),
-    min_absolute_margin: num(params.min_absolute_margin),
+    min_margin: num(params.min_margin),
     needs_review: params.needs_review === "true" ? true : undefined,
     sort_by,
     sort_order: sort_order ?? "desc",
   };
 }
 
+/** Una oportunidad tiene que dejar dinero, aunque el filtro pida menos. */
+export function profitable(minMargin: number | undefined): number {
+  return Math.max(minMargin ?? 1, 1);
+}
+
 /** La portada solo enseña anuncios activos; por defecto, solo oportunidades. */
 export function parseHomeFilters(params: SearchParams): ListingFilters {
   const onlyDeals = params.gangas !== "no";
   return {
-    ...parseFilters(params, "absolute_margin-desc"),
+    ...parseFilters(params, "margin-desc"),
     status: "ACTIVE",
     only_clean: onlyDeals,
-    min_bargain_score: onlyDeals ? 0 : undefined,
+    ...(onlyDeals ? { min_margin: profitable(num(params.min_margin)) } : {}),
   };
 }
 

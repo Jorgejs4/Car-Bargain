@@ -4,15 +4,14 @@ import { StatusBadge } from "@/components/Badge";
 import { CarImage } from "@/components/CarImage";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { Plate } from "@/components/Plate";
+import { ResaleMargin } from "@/components/ResaleMargin";
 import { Tag } from "@/components/ui";
-import { ValueBar } from "@/components/ValueBar";
 import { conditionLabel, hasSellerProblem, sellerProblems } from "@/lib/condition";
 import {
   carName,
   countryName,
   fmtKm,
   fmtMoney,
-  fmtPercent,
   fuelLabel,
   problemLabel,
   sourceLabel,
@@ -20,9 +19,7 @@ import {
   versionLabel,
 } from "@/lib/format";
 
-export type ListingFocus = "market" | "import";
-
-export function ListingRow({ listing, focus = "market" }: { listing: ListingListItem; focus?: ListingFocus }) {
+export function ListingRow({ listing }: { listing: ListingListItem }) {
   const name = carName(listing);
   const version = versionLabel(listing);
   const specs = [
@@ -69,7 +66,8 @@ export function ListingRow({ listing, focus = "market" }: { listing: ListingList
       </div>
 
       <div className="px-1 pb-1 sm:px-0 xl:border-l xl:border-line xl:py-1 xl:pr-2 xl:pl-5">
-        {focus === "import" ? <ImportValue listing={listing} /> : <MarketValue listing={listing} />}
+        <p className="font-display text-3xl leading-none font-semibold">{fmtMoney(listing.price, listing.currency)}</p>
+        {!listing.is_historical && <div className="mt-3"><ResaleMargin listing={listing} /></div>}
       </div>
     </article>
   );
@@ -89,69 +87,6 @@ function Condition({ listing }: { listing: ListingListItem }) {
       )}
       {damaged && <Tag tone="warn">Posible daño en las fotos</Tag>}
       {listing.needs_review && <Tag tone="warn">Pendiente de revisar</Tag>}
-    </div>
-  );
-}
-
-function Price({ value, currency }: { value: number | null; currency: string | null }) {
-  return <p className="font-display text-3xl leading-none font-semibold">{fmtMoney(value, currency)}</p>;
-}
-
-function MarketValue({ listing }: { listing: ListingListItem }) {
-  const { price, predicted_price: value, absolute_margin: margin } = listing;
-  return (
-    <div className="space-y-3">
-      <Price value={price} currency={listing.currency} />
-      {price == null || value == null || margin == null ? (
-        <p className="text-sm text-muted">Sin valoración: faltan coches comparables.</p>
-      ) : margin > 0 ? (
-        <div className="space-y-2">
-          <p className="font-semibold text-save">
-            {fmtMoney(margin)} por debajo ({fmtPercent(margin / value)})
-          </p>
-          <ValueBar parts={[{ label: "Precio", value: price, kind: "price" }, { label: "Margen", value: margin, kind: "margin" }]} />
-          <p className="text-sm text-muted">Valor estimado: {fmtMoney(value)}</p>
-        </div>
-      ) : (
-        <p className="text-sm text-muted">
-          {margin === 0 ? "En su valor estimado" : `${fmtMoney(-margin)} por encima de su valor estimado`} ({fmtMoney(value)})
-        </p>
-      )}
-      <ImportSummary listing={listing} />
-    </div>
-  );
-}
-
-function ImportSummary({ listing }: { listing: ListingListItem }) {
-  if (!listing.country || listing.country === "ES" || listing.total_cost_es == null) return null;
-  const margin = listing.cross_border_margin;
-  return (
-    <p className="border-t border-line pt-3 text-sm">
-      Traído a España: <span className="font-semibold">{fmtMoney(listing.total_cost_es)}</span>
-      {margin != null && margin > 0 && (
-        <span className="block font-semibold text-save">{fmtMoney(margin)} de margen</span>
-      )}
-    </p>
-  );
-}
-
-function ImportValue({ listing }: { listing: ListingListItem }) {
-  const { price, total_cost_es: total, cross_border_margin: margin } = listing;
-  if (price == null || total == null || margin == null) return <MarketValue listing={listing} />;
-  return (
-    <div className="space-y-3">
-      <div>
-        <p className="font-display text-3xl leading-none font-semibold text-save">{fmtMoney(margin)}</p>
-        <p className="mt-1 text-sm text-muted">de margen estimado en España</p>
-      </div>
-      <ValueBar
-        legend
-        parts={[
-          { label: "Compra", value: price, kind: "price" },
-          { label: "Importación", value: total - price, kind: "cost" },
-          { label: "Margen", value: margin, kind: "margin" },
-        ]}
-      />
     </div>
   );
 }

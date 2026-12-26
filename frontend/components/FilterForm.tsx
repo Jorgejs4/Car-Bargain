@@ -14,7 +14,7 @@ const REGION_OPTIONS = [
 
 const TEXT_FILTERS = [
   "brand", "model", "variant", "region", "price_min", "price_max", "year_min", "year_max",
-  "mileage_min", "mileage_max", "fuel", "transmission", "seller_type", "min_absolute_margin",
+  "mileage_min", "mileage_max", "fuel", "transmission", "seller_type", "min_margin",
 ] as const;
 
 type FilterKey = (typeof TEXT_FILTERS)[number];
@@ -117,7 +117,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
             <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-primary" checked={onlyDeals} onChange={(e) => setOnlyDeals(e.target.checked)} />
             <span>
               <span className="font-semibold">Solo oportunidades</span>
-              <span className="block text-muted">Por debajo de su valor y sin problemas declarados.</span>
+              <span className="block text-muted">Dejan margen al venderlos en España y no declaran problemas.</span>
             </span>
           </label>
         )}
@@ -142,7 +142,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
           {select("fuel", "Combustible", FUEL_OPTIONS, "Todos")}
           {select("transmission", "Cambio", TRANSMISSION_OPTIONS, "Todos")}
           {select("seller_type", "Vendedor", SELLER_OPTIONS, "Todos")}
-          <Field label="Margen mínimo (€)">{number("min_absolute_margin", "Margen mínimo", "Por ejemplo, 500")}</Field>
+          <Field label="Margen mínimo (€)">{number("min_margin", "Margen mínimo", "Por ejemplo, 500")}</Field>
         </div>
 
         <div className="flex flex-wrap gap-2">

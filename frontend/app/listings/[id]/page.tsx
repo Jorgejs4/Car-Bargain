@@ -18,7 +18,7 @@ import { ImageCarousel } from "@/components/ImageCarousel";
 import { Plate } from "@/components/Plate";
 import { PriceChart } from "@/components/PriceChart";
 import { buttonPrimary, DataList, DataRow, linkClass, Notice, Page, Panel, Tag } from "@/components/ui";
-import { ValueBar } from "@/components/ValueBar";
+import { ResaleMargin } from "@/components/ResaleMargin";
 import { conditionLabel, hasSellerProblem, sellerProblems } from "@/lib/condition";
 import {
   carName,
@@ -92,9 +92,8 @@ export default async function ListingPage({ params }: Props) {
 }
 
 function Summary({ listing }: { listing: ListingDetail }) {
-  const { price, predicted_price: value, absolute_margin: margin } = listing;
+  const { price } = listing;
   const version = versionLabel(listing);
-  const importMargin = listing.cross_border_margin;
   return (
     <section aria-label="Resumen" className="space-y-5 rounded-lg bg-surface p-5 sm:p-6">
       <div className="flex items-start gap-3">
@@ -114,17 +113,7 @@ function Summary({ listing }: { listing: ListingDetail }) {
 
       <div className="space-y-3">
         <p className="font-display text-5xl leading-none font-semibold">{fmtMoney(price, listing.currency)}</p>
-        {price == null || value == null || margin == null ? (
-          <p className="text-sm text-muted">Sin valoración: faltan coches comparables.</p>
-        ) : margin > 0 ? (
-          <>
-            <p className="font-semibold text-save">{fmtMoney(margin)} por debajo de su valor ({fmtPercent(margin / value)})</p>
-            <ValueBar parts={[{ label: "Precio", value: price, kind: "price" }, { label: "Margen", value: margin, kind: "margin" }]} />
-            <p className="text-sm text-muted">Valor estimado: {fmtMoney(value)}</p>
-          </>
-        ) : (
-          <p className="text-sm text-muted">{margin === 0 ? "En su valor estimado" : `${fmtMoney(-margin)} por encima de su valor estimado`} ({fmtMoney(value)})</p>
-        )}
+        {!listing.is_historical && <ResaleMargin listing={listing} />}
       </div>
 
       <DataList>
@@ -134,12 +123,6 @@ function Summary({ listing }: { listing: ListingDetail }) {
         <DataRow label="Publicado en">
           {sourceLabel(listing.source)}{listing.country && `, ${countryName(listing.country)}`}
         </DataRow>
-        {listing.total_cost_es != null && listing.country !== "ES" && (
-          <>
-            <DataRow label="Coste total en España">{fmtMoney(listing.total_cost_es)}</DataRow>
-            {importMargin != null && <DataRow label="Margen al importar a España"><Margin value={importMargin} /></DataRow>}
-          </>
-        )}
       </DataList>
 
       {listing.url && (
@@ -207,7 +190,7 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
         </p>
       </Panel>
 
-      <Panel title="Margen al importar">
+      <Panel title="Margen según el país de venta">
         {analysis.destinations.length > 0 ? (
           <ul className="divide-y divide-line">
             {analysis.destinations.map((d) => (

@@ -40,6 +40,7 @@ def listing_filters(
     min_bargain_score: float | None = Query(None, description="Score de oportunidad mínimo (positivo = ganga)"),
     min_absolute_margin: float | None = Query(None, description="Margen absoluto mínimo en € (ahorro estimado)"),
     min_cross_border_margin: float | None = Query(None, description="Margen cross-border mínimo en € (ahorro tras importación)"),
+    min_margin: float | None = Query(None, description="Margen mínimo en €: venta en España menos compra e importación"),
     is_historical: bool | None = Query(None, description="Solo históricos (Wayback) o solo live; por defecto se filtran históricos en ACTIVE"),
     needs_review: bool | None = Query(None, description="Filtrar por revisión manual pendiente"),
     only_clean: bool = Query(
@@ -66,6 +67,7 @@ def listing_filters(
         "min_bargain_score": min_bargain_score,
         "min_absolute_margin": min_absolute_margin,
         "min_cross_border_margin": min_cross_border_margin,
+        "min_margin": min_margin,
         "is_historical": is_historical,
         "needs_review": needs_review,
         "only_clean": only_clean,

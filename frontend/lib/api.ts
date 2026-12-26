@@ -44,6 +44,10 @@ export interface ListingListItem {
   predicted_price: number | null;
   predicted_price_es: number | null;
   cross_border_margin: number | null;
+  /** Venta en España - compra - importación. */
+  margin: number | null;
+  /** Margen sobre la compra más la importación. */
+  roi: number | null;
   cross_border_score: number | null;
   estimated_import_cost: number | null;
   total_cost_es: number | null;
@@ -228,6 +232,7 @@ export interface ListingFilters {
   min_bargain_score?: number;
   min_absolute_margin?: number;
   min_cross_border_margin?: number;
+  min_margin?: number;
   sort_by?: string;
   sort_order?: string;
 }

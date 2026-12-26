@@ -26,8 +26,8 @@ def _build_html(notification_title: str, body: dict) -> str:
     year = body.get("year")
     country = body.get("country") or ""
     price = body.get("price")
-    margin = body.get("absolute_margin")
-    cross = body.get("cross_border_margin")
+    margin = body.get("margin")
+    sale = body.get("sale_value_es")
     total = body.get("total_cost_es")
     url = body.get("url")
 
@@ -42,10 +42,9 @@ def _build_html(notification_title: str, body: dict) -> str:
         rows.append(f"<tr><td><b>Precio</b></td><td>{price:,.2f} €</td></tr>")
     if margin is not None:
         color = "#16a34a" if margin > 0 else "#dc2626"
-        rows.append(f"<tr><td><b>Margen estimado</b></td><td style='color:{color}'>{margin:+,.2f} €</td></tr>")
-    if cross is not None:
-        color = "#16a34a" if cross > 0 else "#dc2626"
-        rows.append(f"<tr><td><b>Margen cross-border</b></td><td style='color:{color}'>{cross:+,.2f} €</td></tr>")
+        rows.append(f"<tr><td><b>Margen en España</b></td><td style='color:{color}'>{margin:+,.2f} €</td></tr>")
+    if sale is not None:
+        rows.append(f"<tr><td><b>Venta estimada en España</b></td><td>{sale:,.2f} €</td></tr>")
     if total is not None:
         rows.append(f"<tr><td><b>Coste total en España</b></td><td>{total:,.2f} €</td></tr>")
 

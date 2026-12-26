@@ -12,10 +12,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    case,
     func,
 )
 from sqlalchemy import Enum as SqlEnum
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -108,6 +110,38 @@ class Listing(Base):
     # Fase 7: coste estimado de importación a España y precio total puesto en ES.
     estimated_import_cost: Mapped[float | None] = mapped_column()
     total_cost_es: Mapped[float | None] = mapped_column(index=True)
+
+    @hybrid_property
+    def margin(self) -> float | None:
+        """Beneficio de la compraventa: venta en España - compra - importación.
+
+        Un coche que ya está en España no paga importación, pero necesita un
+        valor de venta español: el europeo no dice por cuánto se vendería aquí.
+        """
+        if self.country != "ES":
+            return self.cross_border_margin
+        return self.absolute_margin if self.predicted_price_es is not None else None
+
+    @margin.inplace.expression
+    @classmethod
+    def _margin_expression(cls):
+        return case(
+            (cls.country.is_distinct_from("ES"), cls.cross_border_margin),
+            (cls.predicted_price_es.is_not(None), cls.absolute_margin),
+        )
+
+    @hybrid_property
+    def roi(self) -> float | None:
+        """Margen sobre lo invertido (compra e importación, es decir, venta - margen)."""
+        if self.margin is None or self.predicted_price_es is None:
+            return None
+        invested = self.predicted_price_es - self.margin
+        return self.margin / invested if invested > 0 else None
+
+    @roi.inplace.expression
+    @classmethod
+    def _roi_expression(cls):
+        return cls.margin / func.nullif(cls.predicted_price_es - cls.margin, 0)
 
     # Valor en cada país, modelo europeo, países más baratos y margen por destino.
     market_analysis: Mapped[dict | None] = mapped_column(JSONB)

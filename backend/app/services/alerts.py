@@ -69,15 +69,11 @@ def _matches(pref: AlertPreference, li: Listing, vehicle: Vehicle | None, snap: 
 
     if (
         pref.min_profit is not None
-        and (li.absolute_margin is None or li.absolute_margin < pref.min_profit)
+        and (li.margin is None or li.margin < pref.min_profit)
     ):
         return False
-    if pref.min_roi is not None:
-        if li.absolute_margin is None or price <= 0:
-            return False
-        roi = li.absolute_margin / price
-        if roi < pref.min_roi:
-            return False
+    if pref.min_roi is not None and (li.roi is None or li.roi < pref.min_roi):
+        return False
     if (
         pref.min_bargain_score is not None
         and (li.bargain_score is None or li.bargain_score < pref.min_bargain_score)
@@ -123,9 +119,8 @@ def _build_notification(pref: AlertPreference, li: Listing, vehicle: Vehicle | N
         "year": vehicle.year if vehicle else None,
         "country": li.country,
         "price": float(snap.price) if snap.price is not None else None,
-        "absolute_margin": li.absolute_margin,
-        "bargain_score": li.bargain_score,
-        "cross_border_margin": li.cross_border_margin,
+        "margin": li.margin,
+        "sale_value_es": li.predicted_price_es,
         "total_cost_es": li.total_cost_es,
         "text_signals": li.text_signals,
         "risk_score": float(li.risk_score) if li.risk_score is not None else None,

@@ -8,7 +8,7 @@ import { parseFilters, type SearchParams } from "@/lib/filters";
 export const metadata: Metadata = { title: "Histórico" };
 export const dynamic = "force-dynamic";
 
-const DEFAULT_SORT = "absolute_margin-desc";
+const DEFAULT_SORT = "margin-desc";
 
 export default async function HistoricoPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const params = await searchParams;

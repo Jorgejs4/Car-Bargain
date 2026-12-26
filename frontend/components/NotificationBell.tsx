@@ -99,7 +99,7 @@ function Bell() {
           ) : (
             <ul className="max-h-96 divide-y divide-line overflow-auto">
               {items.map((n) => {
-                const { price, absolute_margin: margin, country } = n.body ?? {};
+                const { price, margin, country } = n.body ?? {};
                 return (
                   <li key={n.id}>
                     <button type="button" onClick={() => void openItem(n)} className="block w-full px-4 py-3 text-left text-sm hover:bg-sunken">

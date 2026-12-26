@@ -32,6 +32,8 @@ class ListingRead(BaseModel):
     predicted_price: float | None
     predicted_price_es: float | None
     cross_border_margin: float | None
+    margin: float | None
+    roi: float | None
     cross_border_score: float | None
     estimated_import_cost: float | None
     total_cost_es: float | None
@@ -79,6 +81,8 @@ class ListingListItem(BaseModel):
     predicted_price: float | None
     predicted_price_es: float | None
     cross_border_margin: float | None
+    margin: float | None
+    roi: float | None
     cross_border_score: float | None
     estimated_import_cost: float | None
     total_cost_es: float | None
