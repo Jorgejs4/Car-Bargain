@@ -1,7 +1,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -101,6 +101,15 @@ class Settings(BaseSettings):
     smtp_use_tls: bool = True
     smtp_from: str | None = None
     alert_email_to: str | None = None
+
+    @field_validator("database_url")
+    @classmethod
+    def use_psycopg_driver(cls, url: str) -> str:
+        """Acepta la cadena tal como la copian Neon y otros proveedores."""
+        scheme, separator, rest = url.strip().partition("://")
+        if scheme in {"postgres", "postgresql"}:
+            scheme = "postgresql+psycopg"
+        return f"{scheme}{separator}{rest}"
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
