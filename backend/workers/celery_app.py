@@ -36,21 +36,24 @@ celery_app.conf.update(
 # gratuito. Los precios de anuncios no cambian tan rápido como para necesitarlo.
 _HOURS = "0,6,12,18"
 
+# El disco del worker es de 1 GB y nada borra el HTML: solo se guarda si hay R2.
+_SAVE_RAW = bool(settings.r2_endpoint)
+
 celery_app.conf.beat_schedule = {
     "scrape-autoscout24": {
         "task": "scrape.autoscout24",
         "schedule": crontab(hour=_HOURS, minute=0),
-        "kwargs": {"max_pages": 1},
+        "kwargs": {"max_pages": 1, "save_raw_response": _SAVE_RAW},
     },
     "scrape-coches-net": {
         "task": "scrape.coches_net",
         "schedule": crontab(hour=_HOURS, minute=5),
-        "kwargs": {"max_pages": 3},
+        "kwargs": {"max_pages": 3, "save_raw_response": _SAVE_RAW},
     },
     "scrape-mobile-de": {
         "task": "scrape.mobile_de",
         "schedule": crontab(hour=_HOURS, minute=5),
-        "kwargs": {"max_pages": 3},
+        "kwargs": {"max_pages": 3, "save_raw_response": _SAVE_RAW},
     },
     "enrich-pending-text": {
         "task": "text.enrich_pending",

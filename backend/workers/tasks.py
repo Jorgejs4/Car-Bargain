@@ -227,7 +227,9 @@ def _run_scrape(
 
         if enqueue_image_downloads:
             for listing_id in result.changed_listing_ids:
-                download_listing_images.delay(listing_id)
+                # Las fotos solo sirven para el análisis CV; sin él llenarían el disco.
+                if settings.cv_enabled:
+                    download_listing_images.delay(listing_id)
                 enrich_listing_text.delay(listing_id)
 
         duration_ms = int((time.monotonic() - started) * 1000)
