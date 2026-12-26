@@ -88,8 +88,10 @@ class Settings(BaseSettings):
     cv_model_path: str = str(Path(__file__).resolve().parents[2] / "cv_model" / "clip-vit-b32-int8.onnx")
     # Guardar las fotos analizadas. En el servidor no: su disco es de 1 GB.
     cv_keep_photos: bool = True
-    # Probabilidad mínima para considerar daño visible en una foto.
-    damage_prob_min: float = 0.65
+    # Probabilidad mínima para considerar daño visible en una foto. Con 0,65 cuatro de
+    # cada cinco avisos de carrocería eran falsos (`docs/DETECTOR_DANOS.md`).
+    exterior_damage_prob_min: float = 0.80
+    interior_damage_prob_min: float = 0.65
     # Fotos analizadas por anuncio: bastan para ver exterior e interior.
     cv_max_images: int = 16
     # Penalización de riesgo cuando el texto dice "sin accidentes" pero la foto muestra daño.

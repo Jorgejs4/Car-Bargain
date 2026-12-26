@@ -374,6 +374,11 @@ class _FakeAnalyzer:
     def classify_scene(self, image_path: str):
         return "exterior", 1.0
 
+    def encode(self, image_path: str):
+        import numpy as np
+
+        return np.zeros(512, dtype=np.float32)
+
     def classify(self, image_path: str):
         from app.schemas.photo_analysis import PhotoAnalysisResult
 
@@ -416,7 +421,7 @@ def test_analyze_listing_images_task(monkeypatch, tmp_path) -> None:
     monkeypatch.setattr(
         tasks,
         "get_vision_analyzer",
-        lambda: _FakeAnalyzer([("abolladura", 0.8), ("roces", 0.75)]),
+        lambda: _FakeAnalyzer([("abolladura", 0.8), ("roces", 0.85)]),
     )
 
     result = tasks.analyze_listing_images(listing_id)
@@ -439,7 +444,7 @@ def test_analyze_listing_images_task(monkeypatch, tmp_path) -> None:
         listing = db.get(Listing, listing_id)
         assert listing.photo_signals["has_visible_damage"] is True
         assert set(listing.photo_signals["damage_types"]) == {"abolladura", "roces"}
-        assert listing.photo_signals["photo_damage_prob"] == 0.8
+        assert listing.photo_signals["photo_damage_prob"] == 0.85
         assert listing.needs_review is False
         assert listing.risk_score is not None
 
@@ -493,6 +498,33 @@ def test_analyze_listing_images_text_photo_contradiction(monkeypatch, tmp_path) 
         assert listing.photo_signals["has_visible_damage"] is True
 
 
+def test_listing_without_photos_is_not_asked_again(monkeypatch, tmp_path) -> None:
+    from app.db.session import engine
+    from app.models import Listing
+    from app.services.photo_value import PHOTO_VALUE_VERSION
+    from workers import tasks
+
+    listing_id = _make_committed_listing({"image_urls": ["https://pictures.mobile.de/1"]})
+    known = {"has_visible_damage": True, "damage_types": ["roces"]}
+    with Session(engine) as db:
+        db.get(Listing, listing_id).photo_signals = known
+        db.commit()
+    monkeypatch.setattr("app.services.raw_store._DEFAULT_ROOT", tmp_path)
+    monkeypatch.setattr(tasks, "get_vision_analyzer", lambda: _FakeAnalyzer([("sin daños", 0.9)]))
+
+    def _answer(status: int) -> None:
+        transport = httpx.MockTransport(lambda request: httpx.Response(status))
+        monkeypatch.setattr(
+            "app.services.listing_images._image_client", lambda: httpx.Client(transport=transport)
+        )
+
+    _answer(404)
+    assert tasks.analyze_listing_images(listing_id)["status"] == "no_images"
+    with Session(engine) as db:
+        signals = db.get(Listing, listing_id).photo_signals
+    assert signals == known | {"value_version": PHOTO_VALUE_VERSION}
+
+
 def test_analyze_listing_images_cv_unavailable(monkeypatch, tmp_path) -> None:
     from workers import tasks
 
@@ -513,7 +545,8 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
     from datetime import datetime, timezone
 
     from app.db.session import engine
-    from app.models import Listing, ListingStatus, PhotoAnalysis
+    from app.models import Listing, ListingStatus
+    from app.services.photo_value import PHOTO_VALUE_VERSION
     from workers import tasks
 
     def _listing(sid: str) -> int:
@@ -537,44 +570,30 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
             db.commit()
             return listing.id
 
+    archived_id = _listing("P-0")
     id_a = _listing("P-1")
     id_b = _listing("P-2")
     analyzed_id = _listing("P-3")
     repeated_id = _listing("P-4")
 
     with Session(engine) as db:
-        db.add(
-            PhotoAnalysis(
-                listing_id=analyzed_id,
-                image_url="https://pictures.mobile.de/1",
-                label="sin daños",
-                probability=0.9,
-                model_version=tasks.MODEL_VERSION,
-                analyzed_at=datetime.now(timezone.utc),
-            )
-        )
-        # Analizado con un detector anterior: hay que repetirlo.
-        db.add(
-            PhotoAnalysis(
-                listing_id=id_b,
-                image_url="https://pictures.mobile.de/1",
-                label="óxido",
-                probability=0.9,
-                model_version="open_clip/ViT-B-32:laion400m_e32",
-                analyzed_at=datetime.now(timezone.utc),
-            )
-        )
+        db.get(Listing, analyzed_id).photo_signals = {"value_version": PHOTO_VALUE_VERSION}
+        # Puntuado con una versión anterior: hay que repetirlo.
+        db.get(Listing, id_b).photo_signals = {"value_version": "photo-value-v0", "value": 0.1}
+        db.get(Listing, archived_id).status = ListingStatus.REMOVED
         db.get(Listing, repeated_id).duplicate_of_id = id_a
         db.commit()
 
     monkeypatch.setattr(tasks, "get_vision_analyzer", lambda: object())
     enqueued: list[int] = []
-    monkeypatch.setattr(tasks, "_enqueue_analyze", lambda lid: enqueued.append(lid))
+    monkeypatch.setattr(
+        tasks.analyze_listing_images, "apply_async", lambda args, **_: enqueued.append(args[0])
+    )
 
     result = tasks.analyze_pending_listings(limit=50)
 
-    assert result["enqueued"] == 2
-    assert sorted(enqueued) == sorted([id_a, id_b])
+    assert result["enqueued"] == 3
+    assert enqueued == [id_b, id_a, archived_id]  # el histórico, al final
     assert analyzed_id not in enqueued
 
 

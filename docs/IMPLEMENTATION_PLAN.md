@@ -68,7 +68,7 @@ Cada fase termina verificable (tests pasan, servicios arrancan).
 - Tarea Celery `analyze_listing_images` (descarga → analiza → guarda en `photo_analyses` con `model_version` y `analyzed_at`); worker separado para no bloquear la ingesta.
 - Agregación por listing → `photo_damage_prob`, `has_visible_damage`, `damage_types` dentro de `condition_signals`.
 - **Contradicciones texto/foto** (ej. "sin accidentes" + foto dañada): sube el Risk Score y marca `needs_review=True`.
-- Umbrales configurables (`DAMAGE_PROB_MIN`, `CONTRADICTION_TOLERANCE`).
+- Umbrales configurables (`EXTERIOR_DAMAGE_PROB_MIN`, `CONTRADICTION_TOLERANCE`).
 - YOLO fine-tune queda como evolución cuando se acumule dataset etiquetado.
 - **Aceptación:** fotos reales de un listing producen `photo_analyses` con resultado + probabilidad; la contradicción detectada marca revisión.
 

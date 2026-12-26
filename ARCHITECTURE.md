@@ -675,9 +675,9 @@ Campos clave de un anuncio: `id`, `make`, `model`, `title`, `price.grossAmount`,
   (`photo_damage_prob`, `has_visible_damage`, `damage_types`, `analyzed_images`) y
   `evaluate_damage_risk` → `risk_score` (0..1) + `needs_review`. La contradicción
   texto/foto (ej. "unfallfrei" + foto dañada) sube el riesgo (tolerancia configurable)
-  y marca revisión manual. Umbrales: `DAMAGE_PROB_MIN` (0.5), `CONTRADICTION_TOLERANCE` (0.3).
+  y marca revisión manual. Umbrales: `EXTERIOR_DAMAGE_PROB_MIN` (0.80), `INTERIOR_DAMAGE_PROB_MIN` (0.65), `CONTRADICTION_TOLERANCE` (0.3).
 - Tasks Celery: `images.analyze` (análisis + actualización del listing) y
-  `images.analyze_pending` (re-encola listings ACTIVE sin analizar, robustez). Beat
+  `images.analyze_pending` (encola todo anuncio sin la nota de fotos actual, histórico incluido). Beat
   lo ejecuta cada 15 min. `images.download` encola el análisis al terminar.
 - **CV nunca es el modelo principal de valoración**: solo alimenta riesgo/`needs_review`
   y, más adelante, el descuento por estado del modelo de precio (invariante del dominio).

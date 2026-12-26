@@ -32,12 +32,12 @@ def aggregate_photo_signals(analyses: list[PhotoAnalysisResult]) -> dict | None:
     interior = [a for a in analyses if a.label in INTERIOR_LABELS]
     exterior = [a for a in analyses if a.label not in INTERIOR_LABELS]
     damaged = [
-        a for a in exterior if a.label != CLEAN and a.probability >= settings.damage_prob_min
+        a for a in exterior if a.label != CLEAN and a.probability >= settings.exterior_damage_prob_min
     ]
     found = Counter(
         a.label
         for a in interior
-        if a.label != INTERIOR_CLEAN and a.probability >= settings.damage_prob_min
+        if a.label != INTERIOR_CLEAN and a.probability >= settings.interior_damage_prob_min
     )
     # Con una sola foto saltaba en 57 de 460 anuncios corrientes; con dos, en uno.
     interior_damage = sorted(label for label, n in found.items() if n >= _MIN_DAMAGE_PHOTOS)
@@ -54,6 +54,17 @@ def aggregate_photo_signals(analyses: list[PhotoAnalysisResult]) -> dict | None:
         "has_interior_damage": bool(interior_damage) if interior else None,
         "interior_damage_types": interior_damage,
         "model_version": analyses[0].model_version,
+    }
+
+
+def without_photos(previous: dict | None) -> dict:
+    """Señales de un anuncio cuyas fotos ya no existen: se conserva lo que se supiera."""
+    return previous or {
+        "has_visible_damage": None,
+        "damage_types": [],
+        "analyzed_images": 0,
+        "exterior_images": 0,
+        "interior_images": 0,
     }
 
 

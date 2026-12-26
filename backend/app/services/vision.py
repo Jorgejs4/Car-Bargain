@@ -182,6 +182,10 @@ class VisionAnalyzer:
         self._last_image = (image_path, features)
         return features
 
+    def encode(self, image_path: str) -> np.ndarray:
+        """Vector CLIP de la foto, de longitud 1."""
+        return self._encode_image(image_path)
+
     def _scores(self, image_path: str, encoded) -> dict[str, float]:
         labels, matrix = encoded
         similarities = 100 * (matrix @ self._encode_image(image_path))

@@ -16,7 +16,9 @@ Reglas:
 
 - Los coches con averías o problemas graves no se valoran ni sirven de
   comparables (`has_problem`).
-- Los desperfectos (texto o fotos) se descuentan como coste de reparación.
+- La nota de las fotos (`photo_value.py`) ajusta el precio de los comparables igual
+  que el año o los kilómetros. Sin nota en alguno de los dos coches, no se ajusta.
+- Los desperfectos del texto se descuentan como coste de reparación.
 - Sin comparables suficientes no se da valor: nunca se inventa un precio.
 - Los valores son precios de *anuncio*, no de venta cerrada.
 """
@@ -36,10 +38,11 @@ from app.engines.repairs import RepairEstimate, estimate_repairs
 from app.models import Listing, ListingSnapshot, ListingStatus, Vehicle
 from app.services.deal_filters import is_clean_deal
 from app.services.normalization import normalize_identity
+from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v2"
+MODEL_VERSION = "market-v3"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -62,6 +65,9 @@ _SALE_QUANTILE = 1 / 3
 _YEAR_RATE = 0.07  # valor por año de diferencia
 _KM_RATE_PER_10K = 0.03  # valor por cada 10.000 km de diferencia
 _POWER_ELASTICITY = 0.4
+# Tope del ajuste por fotos: unas fotos raras no pueden cambiar el valor sin límite.
+_MAX_PHOTO_ADJUSTMENT = 0.25
+_MIN_PHOTO_REFERENCES = 8
 
 # Por debajo de esto suele ser un precio de relleno ("500 €", "a consultar").
 _MIN_REAL_PRICE = 800.0
@@ -93,6 +99,7 @@ class MarketRow:
     clean: bool = False
     repair: RepairEstimate = field(default_factory=RepairEstimate)
     active: bool = True
+    photo_value: float | None = None  # nota de las fotos, en logaritmo del precio
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,7 +191,13 @@ def _adjusted_price(row: MarketRow, other: MarketRow) -> float:
         price *= math.exp(-_KM_RATE_PER_10K * diff)
     if row.power_kw and other.power_kw:
         price *= (row.power_kw / other.power_kw) ** _POWER_ELASTICITY
+    if row.photo_value is not None and other.photo_value is not None:
+        price *= math.exp(_photo_adjustment(row.photo_value - other.photo_value))
     return price
+
+
+def _photo_adjustment(difference: float) -> float:
+    return max(-_MAX_PHOTO_ADJUSTMENT, min(_MAX_PHOTO_ADJUSTMENT, difference))
 
 
 def _similarity(row: MarketRow, other: MarketRow) -> float:
@@ -207,6 +220,20 @@ class MarketModels:
                 continue
             if row.listing_id not in self.duplicates:
                 self._pool[row.brand, row.model].append(row)
+
+        self._photo_reference = {
+            key: median(notes)
+            for key, pool in self._pool.items()
+            if len(notes := [r.photo_value for r in pool if r.photo_value is not None])
+            >= _MIN_PHOTO_REFERENCES
+        }
+
+    def photo_effect(self, row: MarketRow) -> float | None:
+        """Cuánto suben o bajan las fotos el valor frente a la mediana de su modelo."""
+        reference = self._photo_reference.get((row.brand, row.model))
+        if row.photo_value is None or reference is None:
+            return None
+        return round(math.exp(_photo_adjustment(row.photo_value - reference)) - 1, 4)
 
     def _value(self, row: MarketRow, pool: list[MarketRow], *, per_country: bool) -> Valuation | None:
         if not row.year:
@@ -271,6 +298,7 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
         "repair": row.repair.as_dict(),
         "destinations": [],
         "warnings": [],
+        "photo_effect": models.photo_effect(row),
     }
     if row.has_problem:
         return analysis
@@ -339,6 +367,12 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
 # "Subasta" en los idiomas de los portales (expresión regular de PostgreSQL).
 _AUCTION_PATTERN = r"\m(auction|veiling|subasta|asta|ench[eè]res?|versteigerung|auktion)\M"
 _OWN_FIELDS = ("year", "fuel", "transmission", "power_kw", "co2_g_km")
+
+
+def _photo_value(photo_signals: dict | None) -> float | None:
+    """Solo valen notas de la versión actual: las de otra no son comparables."""
+    signals = photo_signals or {}
+    return signals.get("value") if signals.get("value_version") == PHOTO_VALUE_VERSION else None
 
 
 def fetch_market_rows(session: Session) -> list[MarketRow]:
@@ -418,6 +452,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                 ),
                 repair=estimate_repairs(r.cosmetic_types),
                 active=r.status == ListingStatus.ACTIVE,
+                photo_value=_photo_value(r.photo_signals),
             )
         )
     return rows

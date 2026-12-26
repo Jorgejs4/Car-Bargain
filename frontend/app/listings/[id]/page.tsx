@@ -271,6 +271,7 @@ function ConditionPanel({ listing }: { listing: ListingDetail }) {
   const confidence = signals?.confidence as number | undefined;
   const problem = hasSellerProblem(listing);
   const label = conditionLabel(listing);
+  const photoEffect = listing.market_analysis?.photo_effect;
 
   return (
     <Panel title="Estado del coche">
@@ -296,6 +297,11 @@ function ConditionPanel({ listing }: { listing: ListingDetail }) {
               <DataRow label="Daño exterior">{exteriorText}</DataRow>
               <DataRow label="Interior">
                 {interiorImages === 0 ? "Sin fotos analizadas" : interiorDamage.join(", ") || "Sin avisos"}
+              </DataRow>
+              <DataRow label="Efecto en el valor">
+                {photoEffect == null
+                  ? "Sin nota"
+                  : `${photoEffect > 0 ? "+" : ""}${fmtPercent(photoEffect)} frente a la mediana del modelo, por el estado y el equipamiento que se ven`}
               </DataRow>
               <DataRow label="Fotos analizadas">{String(photos.analyzed_images ?? "Sin dato")}</DataRow>
             </DataList>

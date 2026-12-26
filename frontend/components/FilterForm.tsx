@@ -19,7 +19,7 @@ const TEXT_FILTERS = [
 
 type FilterKey = (typeof TEXT_FILTERS)[number];
 
-export type FilterMode = "home" | "import" | "history";
+export type FilterMode = "home" | "history";
 
 function FilterFormInner({ mode }: { mode: FilterMode }) {
   const router = useRouter();
@@ -117,7 +117,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
           {select("brand", "Marca", brands.map((item) => ({ value: item, label: brandLabel(item) })), "Todas")}
           {select("model", "Modelo", plain(brand ? models : []), "Todos", !brand)}
           {select("variant", "Versión", plain(model ? variants : []), "Todas", !model)}
-          {mode !== "import" && select("region", "País de origen", REGION_OPTIONS, "Toda Europa")}
+          {select("region", "País de origen", REGION_OPTIONS, "Toda Europa")}
           <Range legend="Precio (€)">
             {number("price_min", "Precio mínimo", "Desde")}
             {number("price_max", "Precio máximo", "Hasta")}

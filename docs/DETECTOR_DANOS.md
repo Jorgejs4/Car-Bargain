@@ -22,11 +22,26 @@ completa) y 7 (ligera).
   anuncios: sin anuncios en el entrenamiento marca una de cada tres fotos normales.
 - Para mejorar hacen falta fotos etiquetadas de anuncios europeos golpeados.
 
+## Umbral de carrocería
+
+Con probabilidad mínima 0,65, de 52 coches avisados en producción 40 eran falsas alarmas:
+tiradores, enganches, neumáticos y paneles interiores vistos de cerca. Se subió a 0,80 y se
+comprobó en 606 coches nunca analizados, etiquetando a ciegas los avisados:
+
+| Umbral | Daño claro | Dudosos | Falsas alarmas |
+|---|---|---|---|
+| 0,65 | 5 | 5 | 23 |
+| 0,80 | 5 | 5 | 11 |
+| 0,85 | 3 | 4 | 7 |
+
+El interior sigue en 0,65: no se ha medido otro valor.
+
 ## Cómo funciona en la aplicación
 
 - Se usa la versión ligera con la regla de dos fotos, también para el interior: con una
   sola saltaba en 57 de los 460 anuncios corrientes; con dos, en uno.
-- Es un aviso: no cambia el precio ni el margen. Saca al coche de «Solo oportunidades».
+- Es un aviso: no cambia el valor del coche (para eso está la nota de las fotos, en
+  `MODELOS_DE_MERCADO.md`). Saca al coche de «Solo oportunidades».
 - Se le escapa la mitad de los coches dañados: sin aviso no significa en buen estado.
 - El worker mira hasta 16 fotos por coche en miniatura de 480×360, el tamaño medido, y
   las borra al terminar. Van en la última prioridad de la cola para no retrasar el resto.
