@@ -743,3 +743,21 @@ def test_the_photo_model_leaves_memory_for_other_tasks(monkeypatch) -> None:
     assert released == []
     tasks._free_photo_model(task=tasks.scrape_autoscout24)
     assert released == [True]
+
+
+def test_every_task_returns_its_memory(monkeypatch) -> None:
+    from celery.signals import task_postrun
+    from workers import tasks
+
+    returned: list[bool] = []
+    monkeypatch.setattr(tasks, "return_free_memory", lambda: returned.append(True))
+
+    task_postrun.send(sender=tasks.score_bargains, task=tasks.score_bargains)
+
+    assert returned == [True]
+
+
+def test_return_free_memory_works_on_this_system() -> None:
+    from workers.memory import return_free_memory
+
+    return_free_memory()

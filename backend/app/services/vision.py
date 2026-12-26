@@ -144,6 +144,9 @@ class VisionAnalyzer:
         options = onnxruntime.SessionOptions()
         options.intra_op_num_threads = 1
         options.enable_cpu_mem_arena = False
+        # Sin esto copia los pesos a la memoria aunque pueda leerlos del disco
+        # (`scripts/split_vision_model.py`). Cuesta un 13 % más por foto.
+        options.add_session_config_entry("session.disable_prepacking", "1")
         self._session = onnxruntime.InferenceSession(
             str(path), options, providers=["CPUExecutionProvider"]
         )

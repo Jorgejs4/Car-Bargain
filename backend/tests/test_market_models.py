@@ -193,6 +193,31 @@ def test_score_all_writes_the_analysis(db_session) -> None:
     assert db_session.get(Listing, broken.id).predicted_price is None
 
 
+def test_scores_do_not_depend_on_the_block_size(db_session, monkeypatch) -> None:
+    ids = []
+    for i in range(11):
+        listing = helpers.make_listing(
+            db_session,
+            vehicle=helpers.make_vehicle(db_session, model="320"),
+            country="ES",
+            text_signals=CLEAN,
+        )
+        helpers.make_snapshot(db_session, listing, price=15_000 + 100 * i, mileage=50_000 + i)
+        ids.append(listing.id)
+
+    def run(block: int) -> tuple:
+        monkeypatch.setattr("app.engines.valuation._SAVE_BLOCK", block)
+        result = score_all(db_session)
+        prices = [db_session.get(Listing, i).predicted_price for i in ids]
+        return result["scored"], result["opportunities"], prices
+
+    whole = run(500)
+    assert whole[0] == 11
+    assert None not in whole[2]
+    assert run(4) == whole
+    assert run(11) == whole
+
+
 def test_unread_ads_never_get_an_import_margin(db_session) -> None:
     unread = helpers.make_listing(db_session, vehicle=helpers.make_vehicle(db_session, model="320"))
     helpers.make_snapshot(db_session, unread, price=12_000)
