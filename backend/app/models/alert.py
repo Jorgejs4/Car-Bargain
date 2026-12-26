@@ -1,6 +1,6 @@
 """Modelos de alertas y notificaciones (Fase 10).
 
-Sin auth completa todavía: hay un único usuario implícito ("me"). Las
+Cada cuenta se identifica por `user_key`, que es su email. Las
 preferencias de alerta guardan los umbrales de rentabilidad/técnicos, y las
 notificaciones se generan cuando un listing ACTIVE cumple todos los filtros.
 """
@@ -31,12 +31,12 @@ class NotificationStatus(str, Enum):
 
 
 class AlertPreference(Base):
-    """Preferencias de alerta del usuario (una fila por usuario, aquí "me")."""
+    """Preferencias de alerta del usuario (una fila por cuenta)."""
 
     __tablename__ = "alert_preferences"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, default="me")
+    user_key: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
 
     # Presupuestos
     max_purchase_price: Mapped[float | None] = mapped_column(Float)

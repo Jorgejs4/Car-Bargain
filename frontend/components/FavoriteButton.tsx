@@ -1,10 +1,19 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { addFavorite, fetchFavorites, removeFavorite } from "@/lib/api";
+import { addFavorite, fetchFavorites, removeFavorite, SESSION_EVENT } from "@/lib/api";
+import { loginHref, useSession } from "@/lib/session";
 
 // Una lista tiene 20 botones: comparten una sola consulta de favoritos.
 let favorites: Promise<Set<number>> | null = null;
+
+// Al cambiar de cuenta no deben quedar los favoritos de la anterior.
+if (typeof window !== "undefined") {
+  const forget = () => { favorites = null; };
+  window.addEventListener(SESSION_EVENT, forget);
+  window.addEventListener("storage", forget);
+}
 
 function loadFavorites(): Promise<Set<number>> {
   favorites ??= fetchFavorites()
@@ -17,15 +26,21 @@ function loadFavorites(): Promise<Set<number>> {
 }
 
 export function FavoriteButton({ listingId }: { listingId: number }) {
-  const [favorite, setFavorite] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
+  const session = useSession();
+  const router = useRouter();
+  const favorite = session === true && saved;
+
   useEffect(() => {
-    loadFavorites().then((ids) => setFavorite(ids.has(listingId))).catch(() => {});
-  }, [listingId]);
+    if (!session) return;
+    loadFavorites().then((ids) => setSaved(ids.has(listingId))).catch(() => {});
+  }, [listingId, session]);
 
   async function toggle() {
+    if (!session) return router.push(loginHref());
     setBusy(true);
     setFailed(false);
     try {
@@ -34,7 +49,7 @@ export function FavoriteButton({ listingId }: { listingId: number }) {
       const ids = await loadFavorites().catch(() => null);
       if (favorite) ids?.delete(listingId);
       else ids?.add(listingId);
-      setFavorite(!favorite);
+      setSaved(!favorite);
     } catch {
       setFailed(true);
     } finally {
@@ -42,7 +57,7 @@ export function FavoriteButton({ listingId }: { listingId: number }) {
     }
   }
 
-  const label = failed ? "No se pudo guardar. Reintentar" : favorite ? "Quitar de favoritos" : "Añadir a favoritos";
+  const label = session === false ? "Inicia sesión para guardar favoritos" : failed ? "No se pudo guardar. Reintentar" : favorite ? "Quitar de favoritos" : "Añadir a favoritos";
   return (
     <button
       type="button"

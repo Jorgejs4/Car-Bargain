@@ -4,7 +4,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RegisterRequest(BaseModel):
-    email: str = Field(min_length=3, max_length=255)
+    # 64: longitud de `user_key`, donde se guarda el email como clave de la cuenta.
+    email: str = Field(min_length=3, max_length=64)
     password: str = Field(min_length=8, max_length=128)
 
     @field_validator("email")

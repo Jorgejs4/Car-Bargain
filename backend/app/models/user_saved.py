@@ -16,7 +16,7 @@ class FavoriteListing(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True, default="me")
+    user_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     listing_id: Mapped[int] = mapped_column(
         ForeignKey("listings.id", ondelete="CASCADE"), nullable=False, index=True
     )
@@ -27,7 +27,7 @@ class SavedSearch(Base):
     __tablename__ = "saved_searches"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    user_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True, default="me")
+    user_key: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     name: Mapped[str] = mapped_column(String(120), nullable=False)
     filters: Mapped[dict] = mapped_column(JSONB, nullable=False, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

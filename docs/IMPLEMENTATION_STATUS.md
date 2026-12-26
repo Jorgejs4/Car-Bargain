@@ -21,8 +21,8 @@ parcialmente operativas y trabajo que necesita datos o infraestructura externa.
 
 ### P0: operación segura
 
-1. Incorporar autenticación real y sustituir el usuario implícito `me` por un
-   `user_id` autenticado.
+1. Hecho: favoritos, búsquedas y avisos exigen sesión y cada cuenta ve solo lo
+   suyo (`user_key` es su email). Falta verificar el email al registrarse.
 2. Crear Compose de producción con API, frontend, worker, beat, proxy HTTPS,
    volúmenes y backups.
 3. Añadir rate limiting, rotación de claves y métricas persistentes de jobs.

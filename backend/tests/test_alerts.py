@@ -44,13 +44,13 @@ def _make_snapshot(db, listing_id: int, **kwargs) -> ListingSnapshot:
 
 
 def test_evaluate_no_preference_returns_zero(db_session) -> None:
-    result = evaluate_alerts(db_session)
+    result = evaluate_alerts(db_session, "ana@example.com")
     assert result.checked == 0
     assert result.notified == 0
 
 
 def test_evaluate_with_price_filter_excludes(db_session) -> None:
-    pref = AlertPreference(user_key="me", max_purchase_price=5000.0)
+    pref = AlertPreference(user_key="ana@example.com", max_purchase_price=5000.0)
     db_session.add(pref)
     db_session.flush()
 
@@ -58,14 +58,14 @@ def test_evaluate_with_price_filter_excludes(db_session) -> None:
     _make_snapshot(db_session, li.id, price=10000.0)
     db_session.commit()
 
-    result = evaluate_alerts(db_session)
+    result = evaluate_alerts(db_session, "ana@example.com")
     assert result.checked == 1
     assert result.matched == 0
     assert result.notified == 0
 
 
 def test_evaluate_with_matching_creates_notification(db_session) -> None:
-    pref = AlertPreference(user_key="me", max_purchase_price=15000.0, min_profit=500.0)
+    pref = AlertPreference(user_key="ana@example.com", max_purchase_price=15000.0, min_profit=500.0)
     db_session.add(pref)
     db_session.flush()
 
@@ -74,41 +74,41 @@ def test_evaluate_with_matching_creates_notification(db_session) -> None:
     li.absolute_margin = 1000.0
     db_session.commit()
 
-    result = evaluate_alerts(db_session)
+    result = evaluate_alerts(db_session, "ana@example.com")
     assert result.matched == 1
     assert result.notified == 1
     assert db_session.query(Notification).count() == 1
 
 
 def test_configured_profit_filter_rejects_missing_profit(db_session) -> None:
-    pref = AlertPreference(user_key="me", min_profit=500.0)
+    pref = AlertPreference(user_key="ana@example.com", min_profit=500.0)
     db_session.add(pref)
     db_session.flush()
     li = _make_listing(db_session, absolute_margin=None)
     _make_snapshot(db_session, li.id)
     db_session.commit()
 
-    result = evaluate_alerts(db_session)
+    result = evaluate_alerts(db_session, "ana@example.com")
     assert result.matched == 0
     assert result.notified == 0
 
 
 def test_disabled_web_notifications_are_not_created(db_session) -> None:
-    pref = AlertPreference(user_key="me", notify_web=False, notify_email=True)
+    pref = AlertPreference(user_key="ana@example.com", notify_web=False, notify_email=True)
     db_session.add(pref)
     db_session.flush()
     li = _make_listing(db_session)
     _make_snapshot(db_session, li.id)
     db_session.commit()
 
-    result = evaluate_alerts(db_session)
+    result = evaluate_alerts(db_session, "ana@example.com")
     assert result.matched == 1
     assert result.notified == 1
     assert db_session.query(Notification).count() == 1
 
 
 def test_evaluate_dedupes_existing_notifications(db_session) -> None:
-    pref = AlertPreference(user_key="me", max_purchase_price=15000.0)
+    pref = AlertPreference(user_key="ana@example.com", max_purchase_price=15000.0)
     db_session.add(pref)
     db_session.flush()
 
@@ -116,17 +116,17 @@ def test_evaluate_dedupes_existing_notifications(db_session) -> None:
     _make_snapshot(db_session, li.id, price=10000.0)
     db_session.commit()
 
-    evaluate_alerts(db_session)
+    evaluate_alerts(db_session, "ana@example.com")
     db_session.commit()
 
-    result = evaluate_alerts(db_session)
+    result = evaluate_alerts(db_session, "ana@example.com")
     assert result.deduped == 1
     assert result.notified == 0
     assert db_session.query(Notification).count() == 1
 
 
 def test_evaluate_skips_non_active_and_historical(db_session) -> None:
-    pref = AlertPreference(user_key="me", max_purchase_price=50000.0)
+    pref = AlertPreference(user_key="ana@example.com", max_purchase_price=50000.0)
     db_session.add(pref)
     db_session.flush()
 
@@ -136,12 +136,12 @@ def test_evaluate_skips_non_active_and_historical(db_session) -> None:
     _make_snapshot(db_session, li_hist.id, price=10000.0)
     db_session.commit()
 
-    result = evaluate_alerts(db_session)
+    result = evaluate_alerts(db_session, "ana@example.com")
     assert result.checked == 0
 
 
 def test_region_filter(db_session) -> None:
-    pref = AlertPreference(user_key="me", region="ES")
+    pref = AlertPreference(user_key="ana@example.com", region="ES")
     db_session.add(pref)
     db_session.flush()
 
@@ -151,7 +151,7 @@ def test_region_filter(db_session) -> None:
     _make_snapshot(db_session, li_es.id, price=10000.0)
     db_session.commit()
 
-    result = evaluate_alerts(db_session)
+    result = evaluate_alerts(db_session, "ana@example.com")
     assert result.checked == 2
     assert result.notified == 1
     notif = db_session.query(Notification).one()

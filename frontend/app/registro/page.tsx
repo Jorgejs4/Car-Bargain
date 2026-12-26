@@ -10,7 +10,7 @@ export default function RegisterPage() {
       title="Crear una cuenta"
       intro="Guarda coches y búsquedas, y recibe avisos con tus propios criterios."
       submitLabel="Crear cuenta"
-      errorText="No se pudo crear la cuenta. Comprueba el email y que la contraseña tenga al menos 8 caracteres."
+      errorText="No se pudo crear la cuenta. Comprueba el email y que no tengas ya una cuenta con él."
       other={{ href: "/login", label: "Ya tengo cuenta" }}
       onSubmit={register}
     />

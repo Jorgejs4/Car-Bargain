@@ -31,12 +31,13 @@ from app.models import (
     Notification,
     NotificationStatus,
     PhotoAnalysis,
+    User,
     Vehicle,
 )
 from app.schemas.photo_analysis import PhotoAnalysisResult
 from app.services.alerts import EvalResult, evaluate_alerts
 from app.services.detail_text import fetch_listing_detail
-from app.services.email_sender import send_deal_email
+from app.services.email_sender import alert_mailbox, send_deal_email
 from app.services.ingest import ingest_listings
 from app.services.listing_images import ensure_local_images
 from app.services.photo_analysis import aggregate_photo_signals, evaluate_damage_risk
@@ -674,20 +675,20 @@ def evaluate_alerts_task() -> dict:
     try:
         last_id = db.scalar(select(func.max(Notification.id))) or 0
         result = EvalResult()
-        for user_key in db.scalars(select(AlertPreference.user_key)).all():
+        for user_key in db.scalars(
+            select(User.email).join(AlertPreference, AlertPreference.user_key == User.email)
+        ).all():
             result += evaluate_alerts(db, user_key)
         emails_sent = 0
         emails_failed = 0
 
-        # SMTP tiene un único destinatario (`ALERT_EMAIL_TO`), el del usuario
-        # principal: los avisos de otras cuentas no deben llegar a ese buzón.
         if result.notified > 0:
             new_notifs = db.scalars(
                 select(Notification)
                 .join(AlertPreference, AlertPreference.id == Notification.preference_id)
                 .where(
                     Notification.id > last_id,
-                    AlertPreference.user_key == "me",
+                    AlertPreference.user_key == alert_mailbox(),
                     AlertPreference.notify_email.is_(True),
                 )
                 .order_by(Notification.id.desc())

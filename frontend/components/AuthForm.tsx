@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { buttonPrimary, controlClass, Field, linkClass, Notice, Page, PageHeader } from "@/components/ui";
+import { returnPath } from "@/lib/session";
 
 export function AuthForm({
   title,
@@ -32,7 +33,7 @@ export function AuthForm({
     setState("sending");
     try {
       await onSubmit(email, password);
-      router.push("/");
+      router.push(returnPath());
       router.refresh();
     } catch {
       setState("error");
@@ -53,7 +54,7 @@ export function AuthForm({
         <button type="submit" disabled={state === "sending"} className={`${buttonPrimary} w-full`}>
           {state === "sending" ? "Enviando…" : submitLabel}
         </button>
-        <p className="text-center text-sm"><Link href={other.href} className={linkClass}>{other.label}</Link></p>
+        <p className="text-center text-sm"><Link href={other.href} onNavigate={(event) => { event.preventDefault(); router.push(other.href + window.location.search); }} className={linkClass}>{other.label}</Link></p>
       </form>
     </Page>
   );

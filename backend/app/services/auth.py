@@ -84,19 +84,9 @@ def get_current_user(
     return user
 
 
-def get_optional_user(
-    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer),
-    db: Session = Depends(get_db),
-) -> User | None:
-    if credentials is None:
-        return None
-    payload = _decode_token(credentials.credentials)
-    return db.get(User, int(payload["sub"]))
-
-
-def get_user_key(user: User | None = Depends(get_optional_user)) -> str:
-    # Compatibilidad temporal con la instalación anterior sin login.
-    return user.email if user is not None else "me"
+def get_user_key(user: User = Depends(get_current_user)) -> str:
+    """Clave con la que se guardan los datos personales de cada cuenta."""
+    return user.email
 
 
 def find_user(db: Session, email: str) -> User | None:

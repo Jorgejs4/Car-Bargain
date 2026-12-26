@@ -4,7 +4,8 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { fetchBrands, fetchModels, fetchVariants, saveSearch } from "@/lib/api";
 import { brandLabel, FUEL_OPTIONS, SELLER_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
-import { buttonPrimary, buttonSecondary, controlClass, Field, Notice } from "@/components/ui";
+import { buttonPrimary, buttonSecondary, controlClass, Field, linkClass, Notice } from "@/components/ui";
+import { loginHref, useSession } from "@/lib/session";
 
 const REGION_OPTIONS = [
   { value: "ES", label: "España" },
@@ -171,6 +172,8 @@ function Range({ legend, children }: { legend: string; children: ReactNode }) {
 }
 
 function SaveSearch({ filters }: { filters: () => Record<string, string> }) {
+  const router = useRouter();
+  const session = useSession();
   const [name, setName] = useState("");
   const [state, setState] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
@@ -186,6 +189,13 @@ function SaveSearch({ filters }: { filters: () => Record<string, string> }) {
     }
   }
 
+  if (!session) {
+    return (
+      <p className="text-sm text-muted">
+        <button type="button" onClick={() => router.push(loginHref())} className={linkClass}>Inicia sesión</button> para guardar esta búsqueda.
+      </p>
+    );
+  }
   return (
     <form onSubmit={submit} className="space-y-3">
       <Field label="Guardar esta búsqueda">
