@@ -78,8 +78,12 @@ El worker usa el mismo repositorio, rama, Dockerfile y variables que la API, con
 este `CMD override`:
 
 ```text
-celery -A workers.celery_app worker --beat --schedule /tmp/celerybeat-schedule --purge --loglevel=info --concurrency=1
+celery -A workers.celery_app worker --beat --schedule /tmp/celerybeat-schedule --purge --loglevel=info --concurrency=1 --without-heartbeat --without-gossip --without-mingle
 ```
+
+Las tres últimas opciones y `polling_interval` (en `workers/celery_app.py`) son
+necesarias para el plan gratuito de Upstash (500.000 comandos al mes): sin ellas
+el worker gasta en reposo unos 3,9 millones.
 
 - Una sola instancia: con dos, cada tarea se programaría dos veces.
 - `--purge` vacía la cola al arrancar. No se pierde trabajo: cada turno vuelve a
