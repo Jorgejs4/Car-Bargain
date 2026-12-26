@@ -48,7 +48,9 @@ from app.services.vision import (
     VisionUnavailableError,
     analyze_image_file,
     get_vision_analyzer,
+    release_vision_analyzer,
 )
+from celery.signals import task_prerun
 from scrapers.autoscout24.scraper import AutoScout24Scraper
 from scrapers.base.condition import (
     ANALYZER_VERSION,
@@ -115,6 +117,13 @@ def _latest_snapshot(session: Session, listing_id: int) -> ListingSnapshot | Non
 def _risk(photo_signals: dict | None, text_signals: dict | None) -> tuple[Decimal, bool]:
     risk, needs_review = evaluate_damage_risk(photo_signals, text_signals)
     return Decimal(str(risk)), needs_review
+
+
+@task_prerun.connect
+def _free_photo_model(task=None, **_) -> None:
+    """El modelo de fotos y un scraper juntos van muy justos en los 512 MB del worker."""
+    if task is not None and not task.name.startswith("images."):
+        release_vision_analyzer()
 
 
 def _enqueue_analyze(listing_id: int) -> None:

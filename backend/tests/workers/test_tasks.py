@@ -731,3 +731,15 @@ def test_photo_tasks_wait_for_the_rest() -> None:
     from workers import tasks
 
     assert tasks.download_listing_images.priority == tasks.analyze_listing_images.priority == 9
+
+
+def test_the_photo_model_leaves_memory_for_other_tasks(monkeypatch) -> None:
+    from workers import tasks
+
+    released: list[bool] = []
+    monkeypatch.setattr(tasks, "release_vision_analyzer", lambda: released.append(True))
+
+    tasks._free_photo_model(task=tasks.analyze_listing_images)
+    assert released == []
+    tasks._free_photo_model(task=tasks.scrape_autoscout24)
+    assert released == [True]
