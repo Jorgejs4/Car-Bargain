@@ -39,11 +39,12 @@ from app.services.alerts import EvalResult, evaluate_alerts
 from app.services.detail_text import fetch_listing_detail
 from app.services.email_sender import alert_mailbox, send_deal_email
 from app.services.ingest import ingest_listings
-from app.services.listing_images import ensure_local_images
+from app.services.listing_images import delete_local_images, ensure_local_images
 from app.services.photo_analysis import aggregate_photo_signals, evaluate_damage_risk
 from app.services.raw_store import save_raw
 from app.services.status import mark_unseen_as_stale
 from app.services.vision import (
+    MODEL_VERSION,
     VisionUnavailableError,
     analyze_image_file,
     get_vision_analyzer,
@@ -59,7 +60,7 @@ from scrapers.base.interfaces import BaseScraper
 from scrapers.base.models import NormalizedListing
 from scrapers.coches_net.scraper import CochesNetScraper
 from scrapers.mobile_de.scraper import MobileDeScraper
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from workers.celery_app import celery_app
@@ -440,7 +441,9 @@ def _photo_sample(urls: list[str]) -> list[str]:
     return [urls[i * len(urls) // limit] for i in range(limit)]
 
 
-@celery_app.task(name="images.download")
+# En Redis, 9 es la última prioridad: las fotos son lentas (hasta 16 por coche) y
+# no deben retrasar los scrapers, la lectura de fichas ni el cálculo de precios.
+@celery_app.task(name="images.download", priority=9)
 def download_listing_images(listing_id: int) -> dict:
     """Descarga las imágenes del último snapshot a `raw/<source>/images/<listing_id>/`.
 
@@ -482,7 +485,7 @@ def download_listing_images(listing_id: int) -> dict:
     }
 
 
-@celery_app.task(name="images.analyze")
+@celery_app.task(name="images.analyze", priority=9)
 def analyze_listing_images(listing_id: int) -> dict:
     """Analiza las fotos del último snapshot (CLIP zero-shot) y actualiza el listing."""
     if not settings.cv_enabled:
@@ -536,6 +539,9 @@ def analyze_listing_images(listing_id: int) -> dict:
             failed += 1
             logger.warning("Análisis CV fallido para %s: %s", url, exc)
 
+    if not settings.cv_keep_photos:
+        delete_local_images(source, source_listing_id)
+
     analyses = list(damage_results.values())
     photo_signals = aggregate_photo_signals(analyses)
 
@@ -555,7 +561,7 @@ def analyze_listing_images(listing_id: int) -> dict:
                     PhotoAnalysis(
                         listing_id=listing_id,
                         image_url=url,
-                        local_path=paths_by_url[url],
+                        local_path=paths_by_url[url] if settings.cv_keep_photos else None,
                         label=label,
                         probability=Decimal(str(prob)),
                         model_version=analyzer.model_version,
@@ -563,7 +569,7 @@ def analyze_listing_images(listing_id: int) -> dict:
                     )
                 )
             else:
-                row.local_path = paths_by_url[url]
+                row.local_path = paths_by_url[url] if settings.cv_keep_photos else None
                 row.label = label
                 row.probability = Decimal(str(prob))
                 row.model_version = analyzer.model_version
@@ -616,7 +622,7 @@ def analyze_listing_images(listing_id: int) -> dict:
 
 @celery_app.task(name="images.analyze_pending")
 def analyze_pending_listings(limit: int = 50) -> dict:
-    """Re-encola el análisis CV de listings ACTIVE sin ninguna `photo_analysis`."""
+    """Encola los listings ACTIVE que el detector actual aún no ha mirado."""
     if not settings.cv_enabled:
         return {"status": "cv_disabled", "enqueued": 0}
     try:
@@ -628,11 +634,18 @@ def analyze_pending_listings(limit: int = 50) -> dict:
     try:
         candidates = db.scalars(
             select(Listing.id)
-            .outerjoin(PhotoAnalysis, PhotoAnalysis.listing_id == Listing.id)
+            .outerjoin(
+                PhotoAnalysis,
+                and_(
+                    PhotoAnalysis.listing_id == Listing.id,
+                    PhotoAnalysis.model_version == MODEL_VERSION,
+                ),
+            )
             .where(
                 Listing.status == ListingStatus.ACTIVE,
                 Listing.is_historical.is_(False),
                 PhotoAnalysis.id.is_(None),
+                Listing.duplicate_of_id.is_(None),
                 # No gastar visión en coches ya descartados por el texto.
                 func.coalesce(Listing.text_signals["has_problem"].astext, "") != "true",
             )

@@ -260,7 +260,10 @@ function ConditionPanel({ listing }: { listing: ListingDetail }) {
   const photos = listing.photo_signals;
   const signals = listing.text_signals ?? listing.condition_signals;
   const damages = (photos?.damage_types as string[] | undefined) ?? [];
-  const damageProbability = photos?.photo_damage_prob as number | undefined;
+  // El detector se deja la mitad de los golpes: no ver nada no significa que esté bien.
+  const exteriorText = photos?.has_visible_damage === true
+    ? `Posible (${damages.join(", ") || "sin concretar"}). Revisa las fotos`
+    : photos?.exterior_images === 0 ? "Sin fotos analizadas" : "Sin avisos. Revisa las fotos igualmente";
   const interiorImages = (photos?.interior_images as number | undefined) ?? 0;
   const interiorDamage = (photos?.interior_damage_types as string[] | undefined) ?? [];
   const keywords = (signals?.keywords_found as string[] | undefined) ?? [];
@@ -290,10 +293,9 @@ function ConditionPanel({ listing }: { listing: ListingDetail }) {
           <h3 className="mb-1 font-semibold">Fotos</h3>
           {photos ? (
             <DataList>
-              <DataRow label="Daño exterior">{photos.has_visible_damage === true ? damages.join(", ") || "Posible" : "No detectado"}</DataRow>
-              {damageProbability != null && <DataRow label="Probabilidad de daño">{fmtPercent(damageProbability)}</DataRow>}
+              <DataRow label="Daño exterior">{exteriorText}</DataRow>
               <DataRow label="Interior">
-                {interiorImages === 0 ? "Sin fotos analizadas" : interiorDamage.join(", ") || "Sin desgaste detectado"}
+                {interiorImages === 0 ? "Sin fotos analizadas" : interiorDamage.join(", ") || "Sin avisos"}
               </DataRow>
               <DataRow label="Fotos analizadas">{String(photos.analyzed_images ?? "Sin dato")}</DataRow>
             </DataList>

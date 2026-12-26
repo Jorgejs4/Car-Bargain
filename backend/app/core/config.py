@@ -85,8 +85,9 @@ class Settings(BaseSettings):
 
     # Detección de daños visuales (CV, Fase 3).
     cv_enabled: bool = True
-    cv_model_name: str = "ViT-B-32"
-    cv_pretrained: str = "laion400m_e32"
+    cv_model_path: str = str(Path(__file__).resolve().parents[2] / "cv_model" / "clip-vit-b32-int8.onnx")
+    # Guardar las fotos analizadas. En el servidor no: su disco es de 1 GB.
+    cv_keep_photos: bool = True
     # Probabilidad mínima para considerar daño visible en una foto.
     damage_prob_min: float = 0.65
     # Fotos analizadas por anuncio: bastan para ver exterior e interior.

@@ -157,15 +157,10 @@ def test_unknown_destination_is_rejected() -> None:
         estimate_import(source_country="DE", target_country="FR", price_eur=10_000)
 
 
-def test_repairs_count_each_damage_once_and_need_visible_damage() -> None:
-    photos = {
-        "has_visible_damage": True,
-        "damage_types": ["óxido", "abolladura"],
-        "interior_damage_types": ["tapicería dañada"],
-    }
-    assert estimate_repairs(["has_rust"], photos).damages == ("abolladura", "tapicería dañada", "óxido")
-    assert estimate_repairs([], {"has_visible_damage": False, "damage_types": ["óxido"]}).cost == 0
-    assert estimate_repairs(None, None).cost == 0
+def test_repairs_only_count_what_the_seller_declares() -> None:
+    """Las fotos avisan, pero no mueven el precio: el detector se equivoca a veces."""
+    assert estimate_repairs(["has_rust", "has_cosmetic_damage"]).damages == ("roces", "óxido")
+    assert estimate_repairs(None).cost == 0
 
 
 def test_score_all_writes_the_analysis(db_session) -> None:

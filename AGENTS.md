@@ -4,14 +4,14 @@
 
 - Documentación de diseño: `README.md` y `ARCHITECTURE.md` (en español). Referencia de producto/técnica; solapan mucho. Si difieren, `ARCHITECTURE.md` es la técnica.
 - `docs/IMPLEMENTATION_PLAN.md` — plan por fases, autorizado; incluye desvíos deliberados de los docs (detección de daños con CV desde el inicio, notificaciones con filtros de usuario).
-- **Backend en desarrollo (Fases 0-1, pipeline mobile.de de Fase 2, CV de Fase 3 —con torch instalado—, API REST de Fase 4, vehicle matching de Fase 5, frontend de Fase 8, scrapers live de AutoScout24 y coches.net completados).** `ml/` e `infrastructure/` aún no existen. Consulta `docs/SCRAPERS.md` para el estado y guía de cada scraper.
+- **Backend en desarrollo (Fases 0-1, pipeline mobile.de de Fase 2, CV de Fase 3, API REST de Fase 4, vehicle matching de Fase 5, frontend de Fase 8, scrapers live de AutoScout24 y coches.net completados).** `ml/` e `infrastructure/` aún no existen. Consulta `docs/SCRAPERS.md` para el estado y guía de cada scraper.
 - `docs/MODELOS_DE_MERCADO.md` — cómo se valora un coche por país, en Europa y para importar.
 - Escribe toda documentación nueva en español.
 
 ## Comandos (Windows / PowerShell, Python 3.12)
 
 - Setup (una vez): `scripts\setup.ps1` — crea `backend\.venv` (Python 3.12), instala deps, copia `.env.example` → `.env`, instala navegador Playwright.
-- Deps CV (opcional, Fase 3): `backend\.venv\Scripts\pip.exe install -r backend\requirements-cv.txt` (torch + open_clip; sin ellas `images.analyze` degrada con `cv_unavailable`).
+- Deps CV (opcional, Fase 3): `backend\.venv\Scripts\pip.exe install -r backend\requirements-cv.txt` (onnxruntime + pillow) y `backend\.venv\Scripts\python.exe backend\scripts\download_vision_model.py` (modelo, 91 MB; sin ambos `images.analyze` degrada con `cv_unavailable`). Medición y límites: `docs/DETECTOR_DANOS.md`.
 - Dev: `scripts\dev.ps1` — levanta Docker (PostgreSQL+PostGIS en :5432, Redis en :6379), migra y arranca uvicorn en :8000.
 - Uvicorn manual: desde `backend/`: `.venv\Scripts\python.exe -m uvicorn app.main:app --reload`
 - Migraciones (desde la raíz del repo):
@@ -34,7 +34,7 @@
 - Config vía `app/core/config.py` (pydantic-settings, lee `.env` de la raíz del repo).
 - DB: servicios en Docker Compose; datos reales en `carbargains` (no usar una DB distinta en dev salvo tests).
 - **100% free tier:** Oracle Cloud Always Free + Cloudflare R2 + GitHub Actions (repo público). No introducir servicios de pago.
-- Detección de daños (CV, CLIP zero-shot) es una feature más de precio/riesgo, nunca el modelo principal.
+- Detección de daños (CV, CLIP zero-shot) es un aviso de riesgo: no cambia el precio ni es el modelo principal.
 
 ## Invariantes del dominio (no violar)
 
