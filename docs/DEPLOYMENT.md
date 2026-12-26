@@ -19,18 +19,12 @@ API. No es un buen lugar para alojar PostgreSQL/Redis: cada job es efímero, la
 IP del runner puede ser bloqueada por Akamai y los cron de GitHub pueden
 retrasarse.
 
-## GitHub Actions opcional
+## GitHub Actions: solo disparo manual
 
-`.github/workflows/scrape-trigger.yml` está en pausa. Al reactivarlo, usar el
-horario de cuatro veces al día que indica el propio fichero. Lanza:
-
-- `autoscout24`;
-- `coches-net`;
-- `mobile-de`.
-
-AutoScout24 usa una página por búsqueda: ya son 5 modelos en 8 países por turno.
-Antes de aumentar páginas o modelos, comprobar en los logs que no hay bloqueos.
-Los anuncios ya conocidos solo generan un snapshot nuevo si algo ha cambiado.
+Los workflows `scrape-trigger`, `maintenance-analysis` y `maintenance-scoring` se
+lanzan a mano desde la pestaña Actions. No llevan horario porque GitHub desactiva
+los cron de un repositorio público tras 60 días sin actividad; así se paró la
+automatización en octubre de 2026. El horario lo lleva Celery Beat.
 
 ## Neon gratuito
 
@@ -49,10 +43,7 @@ CARBARGAINS_API_URL=https://api.tu-dominio.example
 CARBARGAINS_INTERNAL_API_KEY=<la misma clave del servidor>
 ```
 
-El endpoint debe estar detrás de HTTPS. Si se usa este workflow, no se debe
-mantener además un beat con esos mismos tres scrapers, porque se duplicarían
-las ejecuciones. Para producción recomendamos beat en Oracle y dejar este
-workflow solo como disparo manual o contingencia.
+El endpoint debe estar detrás de HTTPS.
 
 ## Oracle Cloud
 
@@ -75,41 +66,39 @@ El `docker-compose.yml` actual es de desarrollo y solo levanta PostgreSQL y
 Redis; queda como trabajo de despliegue crear el Compose de producción con
 API, worker, beat, reverse proxy, backups y volúmenes persistentes.
 
-## Northflank: API, Worker y Beat
+## Northflank: API y worker
 
-En Northflank hay que crear dos servicios adicionales dentro del mismo
-proyecto, reutilizando el mismo repositorio, rama, Dockerfile, región y
-variables que la API.
+Northflank ejecuta el backend. El plan gratuito admite dos servicios:
 
-### Servicio Worker
+1. **API**: responde a la web.
+2. **Worker**: busca coches, lee fichas, analiza fotos, valora y avisa. Lleva
+   dentro el reloj (Beat), así que no hace falta un tercer servicio.
 
-En `CMD override` configurar:
-
-```text
-celery -A workers.celery_app worker --loglevel=info --concurrency=1
-```
-
-### Servicio Beat
-
-En `CMD override` configurar:
+El worker usa el mismo repositorio, rama, Dockerfile y variables que la API, con
+este `CMD override`:
 
 ```text
-celery -A workers.celery_app beat --loglevel=info
+celery -A workers.celery_app worker --beat --schedule /tmp/celerybeat-schedule --purge --loglevel=info --concurrency=1
 ```
 
-El Worker consume las tareas de Redis. Beat publica periódicamente las tareas:
-búsqueda de anuncios, lectura de fichas, análisis de imágenes, valoración (que
-incluye la importación) y alertas.
+- Una sola instancia: con dos, cada tarea se programaría dos veces.
+- `--purge` vacía la cola al arrancar. No se pierde trabajo: cada turno vuelve a
+  buscar lo pendiente. Sin él, el worker empezaría por las tareas acumuladas
+  mientras estuvo parado.
+- `SCRAPER_SCHEDULER=celery`. Con `github`, Beat no lanzaría las búsquedas.
 
-Ambos servicios necesitan al menos `DATABASE_URL`, `REDIS_URL`,
-`SECRET_KEY`, `INTERNAL_API_KEY`, `ENVIRONMENT`, `SCRAPER_SCHEDULER` y
-`CV_ENABLED`, con los mismos valores que la API. Si GitHub Actions dispara
-los scrapers, establece `SCRAPER_SCHEDULER=github` para que Beat no duplique
-esas tres tareas; Beat seguirá ejecutando el resto del pipeline.
+Variables necesarias: `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`,
+`INTERNAL_API_KEY`, `ENVIRONMENT`, `SCRAPER_SCHEDULER` y `CV_ENABLED`.
 
-Primero se debe arrancar el Worker y comprobar en sus logs que registra las
-tareas. Después se arranca Beat y se comprueba que publica las tareas de cada
-turno (0, 6, 12 y 18 h; valoración y alertas, una hora después). No debe existir más de un Beat para el mismo Redis.
+Turnos (hora de Madrid): búsqueda, fichas y fotos a las 0, 6, 12 y 18 h;
+caducidad, valoración y alertas a las 1, 7, 13 y 19 h.
+
+Para comprobar que está vivo, abrir `/internal/worker-status` en la API: debe
+decir `"online": true` y `"workers": 1`.
+
+Un anuncio que no se vuelve a ver en 7 días (`STATUS_UNSEEN_STALE_DAYS`) pasa a
+`STALE` y deja de ofrecerse. No se marca `REMOVED`, porque las búsquedas por
+modelo no recorren todo el portal.
 
 ## Análisis de texto sin coste
 

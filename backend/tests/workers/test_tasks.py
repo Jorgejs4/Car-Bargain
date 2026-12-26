@@ -302,15 +302,31 @@ def test_download_listing_images_reports_failures(monkeypatch, tmp_path) -> None
 
 
 def test_update_listing_status_task() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.db.session import engine
+    from app.models import ListingStatus
     from workers import tasks
 
-    result = tasks.update_listing_status(source="mobile_de")
+    listing_id = _make_committed_listing({})
+    with Session(engine) as db:
+        listing = db.get(Listing, listing_id)
+        listing.status = ListingStatus.ACTIVE
+        listing.last_seen_at = datetime.now(timezone.utc) - timedelta(days=30)
+        db.commit()
 
-    assert result == {
-        "source": "mobile_de",
-        "skipped": True,
-        "reason": "requires_complete_source_scan",
-    }
+    assert tasks.update_listing_status() == {"stale": 1}
+    with Session(engine) as db:
+        assert db.get(Listing, listing_id).status == ListingStatus.STALE
+
+
+def test_scheduled_tasks_exist_and_expire_before_the_next_round() -> None:
+    from workers import tasks  # noqa: F401
+    from workers.celery_app import celery_app
+
+    for entry in celery_app.conf.beat_schedule.values():
+        assert entry["task"] in celery_app.tasks
+        assert entry["options"]["expires"] < 6 * 3600
 
 
 def test_update_listing_statuses_requires_complete_scan() -> None:

@@ -5,7 +5,7 @@
 - `analyze_listing_images`: daño visual por foto (CLIP zero-shot) -> `photo_analyses` +
   agregación en `listing.photo_signals` + `needs_review`/`risk_score`.
 - `analyze_pending_listings`: re-encola análisis para listings sin analizar (robustez).
-- `update_listing_status`: marca STALE/REMOVED por ausencia (umbrales por fuente).
+- `update_listing_status`: marca STALE lo que lleva días sin verse.
 - Lock Redis anti-solapamiento y observabilidad mínima por ejecución.
 """
 
@@ -41,6 +41,7 @@ from app.services.ingest import ingest_listings
 from app.services.listing_images import ensure_local_images
 from app.services.photo_analysis import aggregate_photo_signals, evaluate_damage_risk
 from app.services.raw_store import save_raw
+from app.services.status import mark_unseen_as_stale
 from app.services.vision import (
     VisionUnavailableError,
     analyze_image_file,
@@ -355,7 +356,7 @@ def pending_text_ids(db: Session, limit: int) -> list[int]:
         db.scalars(
             select(Listing.id)
             .where(
-                Listing.status.in_([ListingStatus.ACTIVE, ListingStatus.STALE]),
+                Listing.status == ListingStatus.ACTIVE,
                 Listing.is_historical.is_(False),
                 or_(
                     signals.is_(None),
@@ -603,13 +604,18 @@ def analyze_pending_listings(limit: int = 50) -> dict:
 
 
 @celery_app.task(name="status.update_listings")
-def update_listing_status(source: str | None = None) -> dict:
-    """No reconcilia por reloj; requiere una ejecución completa de la fuente.
-
-    Se conserva la tarea para no romper el beat existente. La reconciliación se
-    ejecuta desde el comando local después de un barrido completo verificado.
-    """
-    return {"source": source, "skipped": True, "reason": "requires_complete_source_scan"}
+def update_listing_status() -> dict:
+    """Deja de ofrecer los anuncios que llevan días sin aparecer en su portal."""
+    db = SessionLocal()
+    try:
+        stale = mark_unseen_as_stale(db)
+        db.commit()
+        return {"stale": stale}
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
 
 
 @celery_app.task(name="text.reanalyze_source")

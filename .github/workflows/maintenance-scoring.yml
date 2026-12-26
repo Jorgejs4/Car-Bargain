@@ -1,12 +1,9 @@
 name: Mantenimiento valoración
 
-# PAUSADO temporalmente mientras Neon recupera la cuota de transferencia.
-# Para reactivarlo sin volver a agotar la cuota, sustituir `on: []` por:
-#   on:
-#     workflow_dispatch:
-#     schedule:
-#       - cron: "0 1,7,13,19 * * *"
-on: []
+# Solo manual (pestaña Actions). El horario lo lleva Celery Beat en el worker:
+# GitHub desactiva los cron de un repositorio público tras 60 días sin actividad.
+on:
+  workflow_dispatch:
 
 jobs:
   maintenance:

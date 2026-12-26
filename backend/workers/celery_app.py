@@ -60,16 +60,25 @@ celery_app.conf.beat_schedule = {
         "task": "images.analyze_pending",
         "schedule": crontab(hour=_HOURS, minute=15),
     },
+    "mark-unseen": {
+        "task": "status.update_listings",
+        "schedule": crontab(hour="1,7,13,19", minute=0),
+    },
     # Después de leer fichas y fotos, que descartan averías y desperfectos.
     "score-bargains": {
         "task": "score.bargains",
-        "schedule": crontab(hour="1,7,13,19", minute=0),
+        "schedule": crontab(hour="1,7,13,19", minute=1),
     },
     "alerts": {
         "task": "alerts.evaluate",
         "schedule": crontab(hour="1,7,13,19", minute=5),
     },
 }
+
+# Si el worker está parado, las tareas de cada turno caducan antes del siguiente:
+# al volver no se encuentra semanas de trabajo repetido.
+for _entry in celery_app.conf.beat_schedule.values():
+    _entry["options"] = {"expires": 5 * 3600}
 
 if settings.scraper_scheduler.lower() == "github":
     for _name in ("scrape-mobile-de", "scrape-autoscout24", "scrape-coches-net"):

@@ -8,9 +8,9 @@ Regla del dominio: `REMOVED != SOLD`; una desaparición de la fuente solo marca
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import insert, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -127,3 +127,37 @@ def update_listing_statuses(
         )
 
     return result
+
+
+def mark_unseen_as_stale(session: Session, now: datetime | None = None) -> int:
+    """Pasa a `STALE` los anuncios activos que llevan días sin aparecer.
+
+    No los da por retirados: solo deja de ofrecerlos hasta volver a verlos.
+    """
+    now = now or datetime.now(timezone.utc)
+    ids = session.scalars(
+        update(Listing)
+        .where(
+            Listing.status == ListingStatus.ACTIVE,
+            Listing.is_historical.is_(False),
+            Listing.last_seen_at < now - timedelta(days=settings.status_unseen_stale_days),
+        )
+        .values(status=ListingStatus.STALE)
+        .returning(Listing.id)
+        .execution_options(synchronize_session=False)
+    ).all()
+    if ids:
+        session.execute(
+            insert(ListingEvent),
+            [
+                {
+                    "listing_id": listing_id,
+                    "event_type": ListingEventType.STATUS_CHANGED,
+                    "event_timestamp": now,
+                    "old_value": {"status": ListingStatus.ACTIVE.value},
+                    "new_value": {"status": ListingStatus.STALE.value},
+                }
+                for listing_id in ids
+            ],
+        )
+    return len(ids)

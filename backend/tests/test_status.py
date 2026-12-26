@@ -1,7 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from app.models import Listing, ListingEvent, ListingEventType, ListingStatus
-from app.services.status import update_listing_statuses
+from app.services.status import mark_unseen_as_stale, update_listing_statuses
 from sqlalchemy import select
 
 NOW = datetime(2026, 8, 10, 12, 0, tzinfo=timezone.utc)
@@ -123,3 +123,18 @@ def test_filters_by_source(db_session) -> None:
         _run(db_session, set(), source="mobile_de")
 
     assert _statuses(db_session) == {"coches": "ACTIVE", "mobile": "STALE"}
+
+
+def test_ads_unseen_for_days_stop_being_offered(db_session) -> None:
+    _add_listing(db_session, "old", status=ListingStatus.ACTIVE)
+    _add_listing(db_session, "sold", status=ListingStatus.SOLD)
+    db_session.commit()
+
+    assert mark_unseen_as_stale(db_session, now=NOW + timedelta(days=6)) == 0
+    assert mark_unseen_as_stale(db_session, now=NOW + timedelta(days=8)) == 1
+    db_session.commit()
+    db_session.expire_all()
+
+    assert _statuses(db_session) == {"old": "STALE", "sold": "SOLD"}
+    event = db_session.scalar(select(ListingEvent))
+    assert event.new_value == {"status": "STALE"}

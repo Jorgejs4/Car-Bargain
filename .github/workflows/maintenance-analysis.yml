@@ -1,10 +1,9 @@
 name: Mantenimiento análisis
 
+# Solo manual (pestaña Actions). El horario lo lleva Celery Beat en el worker:
+# GitHub desactiva los cron de un repositorio público tras 60 días sin actividad.
 on:
   workflow_dispatch:
-  schedule:
-    # Cuatro veces al día: más a menudo Neon no llega a apagarse.
-    - cron: "10 0,6,12,18 * * *"
 
 jobs:
   maintenance:

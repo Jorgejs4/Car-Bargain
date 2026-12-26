@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     status_removed_after_hours: int = 48
     status_stale_after_misses: int = 3
     status_removed_after_misses: int = 8
+    # Días sin volver a ver un anuncio para dejar de ofrecerlo (pasa a STALE, nunca
+    # a REMOVED: las búsquedas por modelo no recorren todo el portal).
+    status_unseen_stale_days: int = 7
     # JSON: {"mobile_de": {"stale_after_hours": 6, "removed_after_hours": 48}, ...}
     # Sobrescribe los valores globales por fuente (umbrales configurables por fuente).
     status_thresholds_json: str | None = None
