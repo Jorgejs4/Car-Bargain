@@ -39,7 +39,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --upgrade pip
-      - run: pip install -r requirements.txt -r requirements-dev.txt
+      # Sin las dependencias de desarrollo, como en producción: así se detecta un
+      # paquete que falta y que pytest instalaría de rebote.
+      - run: pip install -r requirements.txt
+      - run: python -c "import app.main, workers.tasks, kombu.transport.redis"
+      - run: pip install -r requirements-dev.txt
       - run: alembic -c alembic.ini upgrade head
       - run: python -m pytest tests -q
       - run: ruff check app scrapers workers tests
