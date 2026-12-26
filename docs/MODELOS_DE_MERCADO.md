@@ -20,6 +20,20 @@ se da valor.
 
 Son precios de anuncio. No equivalen a precios de venta cerrada.
 
+## Margen de la compraventa
+
+El objetivo es comprar en Europa o en España y vender en España. Toda la
+aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
+`Listing.margin`:
+
+    margen = venta estimada en España - compra - importación
+
+- La venta es el modelo local de España, con las reparaciones descontadas. Sin
+  comparables españoles no hay margen: el valor europeo no lo sustituye.
+- Un coche que ya está en España no paga importación.
+- `Listing.roi` es el margen entre lo invertido (compra más importación).
+- No incluye los impuestos de la reventa, la garantía ni el tiempo en venta.
+
 ## Qué queda fuera
 
 - Coches con avería, accidente u otro problema grave en el texto del vendedor:

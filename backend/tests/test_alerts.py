@@ -71,7 +71,9 @@ def test_evaluate_with_matching_creates_notification(db_session) -> None:
 
     li = _make_listing(db_session)
     _make_snapshot(db_session, li.id, price=10000.0)
+    li.country = "ES"
     li.absolute_margin = 1000.0
+    li.predicted_price_es = 11000.0
     db_session.commit()
 
     result = evaluate_alerts(db_session, "ana@example.com")
@@ -156,3 +158,18 @@ def test_region_filter(db_session) -> None:
     assert result.notified == 1
     notif = db_session.query(Notification).one()
     assert notif.listing_id == li_es.id
+
+
+def test_profit_filters_use_the_margin_in_spain(db_session) -> None:
+    """Una gran rebaja en origen no avisa si no deja dinero al venderlo en España."""
+    db_session.add(AlertPreference(user_key="ana@example.com", min_profit=500.0, min_roi=0.1))
+    for source_id, margin in (("sin_margen", 85.0), ("con_margen", 3000.0)):
+        li = _make_listing(db_session, source_listing_id=source_id, country="DE", absolute_margin=9536.0)
+        li.total_cost_es = 12000.0
+        li.cross_border_margin = margin
+        li.predicted_price_es = 12000.0 + margin
+        _make_snapshot(db_session, li.id, price=10000.0)
+    db_session.commit()
+
+    assert evaluate_alerts(db_session, "ana@example.com").notified == 1
+    assert db_session.query(Notification).one().body["margin"] == 3000.0

@@ -5,10 +5,9 @@ import { Suspense } from "react";
 import { controlClass } from "@/components/ui";
 
 const SORT_OPTIONS = [
-  { value: "absolute_margin-desc", label: "Mayor margen en euros" },
-  { value: "bargain-desc", label: "Mayor margen en porcentaje" },
-  { value: "cross_border-desc", label: "Mayor margen de importación" },
-  { value: "total_cost-asc", label: "Menor coste en España" },
+  { value: "margin-desc", label: "Mayor margen en euros" },
+  { value: "roi-desc", label: "Mayor rentabilidad" },
+  { value: "total_cost-asc", label: "Menor inversión total" },
   { value: "price-asc", label: "Precio más bajo" },
   { value: "price-desc", label: "Precio más alto" },
   { value: "mileage-asc", label: "Menos kilómetros" },

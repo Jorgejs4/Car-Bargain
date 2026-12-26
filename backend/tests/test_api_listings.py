@@ -270,3 +270,40 @@ def test_brand_filter_ignores_case(committed_session) -> None:
     for brand in ("Audi", "AUDI", "audi"):
         body = client.get("/api/v1/listings", params={"brand": brand}).json()
         assert {item["source_listing_id"] for item in body["items"]} == {"C0", "C1"}
+
+
+def test_margin_is_sale_in_spain_minus_purchase_and_import(committed_session) -> None:
+    """Orden, filtro y tarjeta usan la misma cuenta, valga lo que valga en origen."""
+    for source_id, country, price, sale, import_cost, discount in (
+        ("aleman", "DE", 23290, 25531, 2156, 9536),
+        ("frances", "FR", 17990, 27550, 3504, 9000),
+        ("espanol", "ES", 8000, 10000, None, 2000),
+        ("sin_venta_en_espana", "AT", 32800, None, 2000, 18000),
+        # Valorado con otros países: no se sabe por cuánto se vendería aquí.
+        ("espanol_sin_comparables", "ES", 10000, None, None, 5000),
+    ):
+        _, listing = _seed_one(
+            committed_session,
+            listing_kwargs={"source_listing_id": source_id, "country": country},
+            snapshot_kwargs={"price": price},
+        )
+        listing.absolute_margin = discount
+        listing.predicted_price_es = sale
+        if import_cost is not None:
+            listing.total_cost_es = price + import_cost
+            listing.cross_border_margin = sale - price - import_cost if sale else None
+    committed_session.commit()
+
+    def search(**params) -> list[dict]:
+        return client.get("/api/v1/listings", params=params).json()["items"]
+
+    ids = lambda items: [item["source_listing_id"] for item in items]
+    by_margin = search(sort_by="margin")
+    assert [item["margin"] for item in by_margin] == [6056, 2000, 85, None, None]
+    assert ids(by_margin)[:3] == ["frances", "espanol", "aleman"]
+    by_roi = search(sort_by="roi", min_margin=1)
+    assert ids(by_roi) == ["frances", "espanol", "aleman"]
+    assert [round(item["roi"], 3) for item in by_roi] == [0.282, 0.25, 0.003]
+    assert ids(search(min_margin=500)) == ["espanol", "frances"]
+    # Un coche que ya está en España solo cuesta su precio.
+    assert ids(search(sort_by="total_cost", sort_order="asc"))[:2] == ["espanol", "espanol_sin_comparables"]

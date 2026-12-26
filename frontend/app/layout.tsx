@@ -20,7 +20,7 @@ const barlowCondensed = Barlow_Condensed({
 
 export const metadata: Metadata = {
   title: { default: "CarBargains", template: "%s | CarBargains" },
-  description: "Coches de segunda mano en Europa por debajo de su valor de mercado y lo que cuesta importarlos",
+  description: "Coches de segunda mano de España y Europa con margen para revenderlos en España",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
