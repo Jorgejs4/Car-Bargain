@@ -19,7 +19,7 @@ export function ResaleMargin({ listing }: { listing: ListingListItem }) {
       ) : (
         <p className="text-sm text-muted">
           {sale == null
-            ? "Sin margen calculado: faltan coches comparables en España."
+            ? "Sin margen calculado: hacen falta al menos 8 coches parecidos en España."
             : "Sin margen calculado: hay que comprobar antes el anuncio."}
         </p>
       )}
@@ -33,7 +33,7 @@ export function ResaleMargin({ listing }: { listing: ListingListItem }) {
         />
       )}
       <dl className="space-y-1 text-sm">
-        {sale != null && <Row label="Venta estimada en España" value={sale} />}
+        {sale != null && <Row label="Venta prudente en España" value={sale} />}
         <Row label="Compra" value={-price} swatch="bg-chart-price" />
         {importCost != null && <Row label="Importación" value={-importCost} swatch="bg-chart-cost" />}
       </dl>

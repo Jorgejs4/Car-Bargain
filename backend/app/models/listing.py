@@ -12,7 +12,6 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    case,
     func,
 )
 from sqlalchemy import Enum as SqlEnum
@@ -49,6 +48,11 @@ class Listing(Base):
 
     vehicle_id: Mapped[int | None] = mapped_column(
         ForeignKey("vehicles.id", ondelete="SET NULL"), index=True
+    )
+
+    # Otro anuncio del mismo coche, que es el que se enseña. Lo calcula el motor.
+    duplicate_of_id: Mapped[int | None] = mapped_column(
+        ForeignKey("listings.id", ondelete="SET NULL"), index=True
     )
 
     source: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -115,20 +119,10 @@ class Listing(Base):
     def margin(self) -> float | None:
         """Beneficio de la compraventa: venta en España - compra - importación.
 
-        Un coche que ya está en España no paga importación, pero necesita un
-        valor de venta español: el europeo no dice por cuánto se vendería aquí.
+        Lo calcula el motor de valoración; un coche que ya está en España no
+        paga importación.
         """
-        if self.country != "ES":
-            return self.cross_border_margin
-        return self.absolute_margin if self.predicted_price_es is not None else None
-
-    @margin.inplace.expression
-    @classmethod
-    def _margin_expression(cls):
-        return case(
-            (cls.country.is_distinct_from("ES"), cls.cross_border_margin),
-            (cls.predicted_price_es.is_not(None), cls.absolute_margin),
-        )
+        return self.cross_border_margin
 
     @hybrid_property
     def roi(self) -> float | None:

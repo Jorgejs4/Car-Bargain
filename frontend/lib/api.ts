@@ -124,6 +124,8 @@ export interface ListingDetail extends ListingListItem {
 
 export interface MarketValue {
   value: number;
+  /** Precio para competir; null si no hay comparables suficientes. */
+  sale_value?: number | null;
   comparables: number;
   confidence: "high" | "medium";
   countries: number;

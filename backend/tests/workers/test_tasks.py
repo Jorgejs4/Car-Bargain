@@ -662,3 +662,39 @@ def test_photos_are_only_downloaded_when_cv_is_enabled(monkeypatch, cv_enabled: 
 
     assert photos == ([7] if cv_enabled else [])
     assert texts == [7]
+
+
+def test_spain_is_searched_in_depth_without_repeating_cars(monkeypatch) -> None:
+    from datetime import datetime, timezone
+
+    from app.core.config import settings
+    from scrapers.base.models import NormalizedListing
+    from workers import tasks
+
+    _patch_lock(monkeypatch)
+    calls: list[dict] = []
+
+    def ad(source_id: str, mileage: int | None = 50_000) -> NormalizedListing:
+        return NormalizedListing(
+            source="autoscout24", source_listing_id=source_id, url=f"https://x/{source_id}",
+            title="Audi A3", brand="Audi", model="A3", year=2020, mileage=mileage,
+            price=15_000, country="ES",
+            scraped_at=datetime.now(timezone.utc),
+        )
+
+    class FakeScraper:
+        def run(self, **kwargs):
+            calls.append(kwargs)
+            # Las cadenas repiten el mismo coche en cada ciudad.
+            return [ad("sevilla"), ad("madrid"), ad("otro", 60_000), ad("s1", None), ad("s2", None)]
+
+    monkeypatch.setattr(tasks, "AutoScout24Scraper", FakeScraper)
+    monkeypatch.setattr(settings, "scraper_target_models", [f"m/{i}" for i in range(20)])
+
+    result = tasks.scrape_autoscout24_spain()
+
+    assert result["listings_created"] == 4
+    assert calls[0]["country_codes"] == ["E"]
+    assert calls[0]["max_pages"] == settings.scraper_spain_pages
+    turns = [tasks.models_for_run(now=t * 6 * 3600, size=2) for t in range(10)]
+    assert {model for turn in turns for model in turn} == set(settings.scraper_target_models)

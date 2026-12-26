@@ -146,6 +146,8 @@ Nota: el SRP **no expone** año ni potencia de forma directa; se extraen de
 - Por modelo y país: `https://www.autoscout24.es/lst/volkswagen/golf?atype=C&cy=D&page=1&sort=age&desc=1&damaged_listing=exclude`.
   Es el modo que usa la tarea: recorre `SCRAPER_TARGET_MODELS`, 5 modelos por
   turno en los 8 países, para tener comparables suficientes en cada uno.
+- En España se busca además a fondo (`scrape.autoscout24_spain`): 2 modelos por turno y
+  40 páginas de cada uno, con 5 s entre páginas y un solo anuncio por coche.
 - `__NEXT_DATA__` se lee con un solo `httpx.get` con headers de navegador
   (verificado: 200, 20 anuncios). No hace falta Scrapfly.
 - Paginación: `&page=N`. `numberOfPages` viene en el primer SRP.

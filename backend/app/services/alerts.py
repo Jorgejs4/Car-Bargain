@@ -155,6 +155,7 @@ def evaluate_alerts(session: Session, user_key: str) -> EvalResult:
         .outerjoin(Vehicle, Vehicle.id == Listing.vehicle_id)
         .where(
             *live,
+            Listing.duplicate_of_id.is_(None),
             Listing.needs_review.is_(False),
             Listing.text_signals.contains({"deal_eligible": True}),
         )

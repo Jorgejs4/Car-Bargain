@@ -288,6 +288,7 @@ def test_margin_is_sale_in_spain_minus_purchase_and_import(committed_session) ->
             snapshot_kwargs={"price": price},
         )
         listing.absolute_margin = discount
+        listing.cross_border_margin = 2000 if source_id == "espanol" else None
         listing.predicted_price_es = sale
         if import_cost is not None:
             listing.total_cost_es = price + import_cost
@@ -307,3 +308,17 @@ def test_margin_is_sale_in_spain_minus_purchase_and_import(committed_session) ->
     assert ids(search(min_margin=500)) == ["espanol", "frances"]
     # Un coche que ya está en España solo cuesta su precio.
     assert ids(search(sort_by="total_cost", sort_order="asc"))[:2] == ["espanol", "espanol_sin_comparables"]
+
+
+def test_repeated_ads_are_listed_once(committed_session) -> None:
+    ads = [
+        _seed_one(committed_session, listing_kwargs={"source_listing_id": city, "status": "ACTIVE"})[1]
+        for city in ("sevilla", "madrid")
+    ]
+    ads[1].duplicate_of_id = ads[0].id
+    committed_session.commit()
+
+    page = client.get("/api/v1/listings").json()
+    assert (page["total"], [item["source_listing_id"] for item in page["items"]]) == (1, ["sevilla"])
+    # Un favorito o un enlace guardado al anuncio repetido sigue abriendo.
+    assert client.get(f"/api/v1/listings/{ads[1].id}").status_code == 200

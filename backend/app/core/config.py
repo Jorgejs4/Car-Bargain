@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     ]
     # Modelos por ejecución: 5 modelos x 8 países = 40 páginas, unos 4 minutos.
     scraper_models_per_run: int = 5
+    # España es donde se vende, así que su precio necesita muchos más anuncios.
+    # 2 modelos x 40 páginas por turno: unos 9 minutos, y la lista entera en dos
+    # días y medio, antes de que un anuncio no visto caduque (7 días).
+    scraper_spain_models_per_run: int = 2
+    scraper_spain_pages: int = 40
 
     # Clave compartida de los endpoints internos POST /internal/* (no públicos).
     internal_api_key: str = "dev-internal-key-change-me"

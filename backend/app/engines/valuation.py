@@ -39,13 +39,20 @@ from app.services.normalization import normalize_identity
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v1"
+MODEL_VERSION = "market-v2"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
 
 MIN_COMPARABLES = 3
 _HIGH_CONFIDENCE_COMPARABLES = 5
+# Para hablar de margen hace falta más. Con menos de 8 comparables, el margen
+# anunciado era casi el doble del real; y al elegir los coches con más margen se
+# eligen también los más sobrevalorados. Vender al precio que mejora a dos
+# tercios de la competencia lo corrige: medido en diciembre de 2026 con 386
+# Audi A3 españoles, el margen calculado así coincide con el real.
+MIN_SALE_COMPARABLES = 8
+_SALE_QUANTILE = 1 / 3
 
 # Ajustados sobre la mitad de 3.546 anuncios reales (agosto de 2026) y
 # comprobados sobre la otra mitad.
@@ -82,6 +89,7 @@ class MarketRow:
     auction: bool = False  # el precio es una puja, no lo que costará el coche
     clean: bool = False
     repair: RepairEstimate = field(default_factory=RepairEstimate)
+    active: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,9 +98,11 @@ class Valuation:
     comparables: int
     confidence: str
     countries: int = 1
+    sale_value: float | None = None  # precio para competir; None si faltan comparables
 
     def as_dict(self) -> dict:
         return {
+            "sale_value": round(self.sale_value, 2) if self.sale_value is not None else None,
             "value": round(self.value, 2),
             "comparables": self.comparables,
             "confidence": self.confidence,
@@ -100,13 +110,13 @@ class Valuation:
         }
 
 
-def _weighted_median(values: list[tuple[float, float]]) -> float:
+def _weighted_quantile(values: list[tuple[float, float]], quantile: float = 0.5) -> float:
     ordered = sorted(values)
-    half = sum(weight for _, weight in ordered) / 2
+    target = sum(weight for _, weight in ordered) * quantile
     acc = 0.0
     for value, weight in ordered:
         acc += weight
-        if acc >= half:
+        if acc >= target:
             return value
     return ordered[-1][0]
 
@@ -116,15 +126,40 @@ def _conflict(a: str | None, b: str | None) -> bool:
     return bool(a and b and a != b)
 
 
-def _car_key(row: MarketRow) -> tuple:
-    """Identifica el coche físico: las cadenas repiten el anuncio en cada ciudad."""
-    if not row.km:
-        return (row.listing_id,)
-    return (row.country, row.year, row.km, row.price)
+# Las cadenas (Flexicar, Autohero, OcasionPlus...) anuncian cada coche en todas
+# sus ciudades: en diciembre de 2026 eran la mitad de los Audi A3 de España.
+_SAME_CAR_PRICE_GAP = 0.10
+
+
+def _same_car(a: MarketRow, b: MarketRow) -> bool:
+    """¿Son dos anuncios del mismo coche físico? (misma marca y modelo)"""
+    if not a.km or (a.country, a.year, a.km) != (b.country, b.year, b.km) or _conflict(a.fuel, b.fuel):
+        return False
+    if a.km % 1000 == 0:  # kilómetros redondos: coinciden por casualidad
+        return a.price == b.price
+    return abs(a.price - b.price) <= _SAME_CAR_PRICE_GAP * max(a.price, b.price)
+
+
+def find_duplicates(rows: list[MarketRow]) -> dict[int, int]:
+    """Anuncio repetido -> anuncio que representa al coche: activo y más barato."""
+    groups: dict[tuple, list[MarketRow]] = defaultdict(list)
+    for row in rows:
+        if row.km:
+            groups[row.brand, row.model, row.country, row.year, row.km].append(row)
+    duplicates: dict[int, int] = {}
+    for group in groups.values():
+        shown: list[MarketRow] = []
+        for row in sorted(group, key=lambda r: (not r.active, r.price, r.listing_id)):
+            same = next((other for other in shown if _same_car(row, other)), None)
+            if same is None:
+                shown.append(row)
+            else:
+                duplicates[row.listing_id] = same.listing_id
+    return duplicates
 
 
 def _is_comparable(row: MarketRow, other: MarketRow, *, strict: bool) -> bool:
-    if other.listing_id == row.listing_id or _car_key(other) == _car_key(row):
+    if other.listing_id == row.listing_id or _same_car(row, other):
         return False
     # Sin conocer el combustible no se compara: un híbrido enchufable sin
     # etiquetar parecía una ganga frente a los de gasolina, o al revés.
@@ -163,38 +198,44 @@ class MarketModels:
 
     def __init__(self, rows: list[MarketRow]) -> None:
         self._pool: dict[tuple[str, str], list[MarketRow]] = defaultdict(list)
-        seen: set[tuple] = set()
+        self.duplicates = find_duplicates(rows)
         for row in rows:
             if row.has_problem or row.auction or row.price < _MIN_REAL_PRICE or not row.year:
                 continue
-            key = (row.brand, row.model, *_car_key(row))
-            if key not in seen:
-                seen.add(key)
+            if row.listing_id not in self.duplicates:
                 self._pool[row.brand, row.model].append(row)
 
     def _value(self, row: MarketRow, pool: list[MarketRow], *, per_country: bool) -> Valuation | None:
         if not row.year:
             return None
-        for strict in (True, False):
-            comps = [other for other in pool if _is_comparable(row, other, strict=strict)]
-            if len(comps) < MIN_COMPARABLES:
-                continue
+        close = [other for other in pool if _is_comparable(row, other, strict=True)]
+        wide = close
+        if len(close) < MIN_SALE_COMPARABLES:
+            wide = [other for other in pool if _is_comparable(row, other, strict=False)]
+        # Mejor pocos coches muy parecidos que unos pocos más algo distintos,
+        # salvo que con estos se llegue a los necesarios para hablar de venta.
+        use_wide = len(wide) >= MIN_SALE_COMPARABLES or len(close) < MIN_COMPARABLES
+        strict, comps = (wide is close, wide) if use_wide else (True, close)
+        if len(comps) >= MIN_COMPARABLES:
             by_country = Counter(other.country for other in comps)
-            value = _weighted_median(
-                [
-                    (
-                        _adjusted_price(row, other),
-                        _similarity(row, other) / (by_country[other.country] if per_country else 1),
-                    )
-                    for other in comps
-                ]
-            )
+            prices = [
+                (
+                    _adjusted_price(row, other),
+                    _similarity(row, other) / (by_country[other.country] if per_country else 1),
+                )
+                for other in comps
+            ]
             high = strict and len(comps) >= _HIGH_CONFIDENCE_COMPARABLES
             return Valuation(
-                value=value,
+                value=_weighted_quantile(prices),
                 comparables=len(comps),
                 confidence=CONFIDENCE_HIGH if high else CONFIDENCE_MEDIUM,
                 countries=len(by_country),
+                sale_value=(
+                    _weighted_quantile(prices, _SALE_QUANTILE)
+                    if len(comps) >= MIN_SALE_COMPARABLES
+                    else None
+                ),
             )
         return None
 
@@ -255,9 +296,9 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
         analysis["warnings"].append("unknown_co2")
 
     for country, market in markets.items():
-        if country == row.country:
+        if country == row.country or market.sale_value is None:
             continue
-        sale_value = market.value - row.repair.cost
+        sale_value = market.sale_value - row.repair.cost
         destination = {
             "country": country,
             "sale_value": round(sale_value, 2),
@@ -325,6 +366,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
         select(
             Listing.id,
             Listing.country,
+            Listing.status,
             Listing.needs_review,
             Listing.photo_signals,
             text["has_problem"].astext.label("has_problem"),
@@ -372,6 +414,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                     {"deal_eligible": r.deal_eligible == "true"}, r.photo_signals, r.needs_review
                 ),
                 repair=estimate_repairs(r.cosmetic_types, r.photo_signals),
+                active=r.status == ListingStatus.ACTIVE,
             )
         )
     return rows
@@ -381,8 +424,9 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
     """Columnas de `listings` derivadas del análisis (las usan filtros y orden)."""
     own = analysis["own_value"]
     trusted = not {"suspicious_price", "auction"} & set(analysis["warnings"])
-    spain = analysis["markets"].get("ES")
-    to_spain = next((d for d in analysis["destinations"] if d["country"] == "ES"), None)
+    sale = analysis["markets"].get("ES", {}).get("sale_value")
+    if sale is not None:
+        sale = round(max(sale - row.repair.cost, 0.0), 2)
 
     import_cost = total_cost = None
     if row.country != "ES" and not row.has_problem:
@@ -397,10 +441,11 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
         total_cost = round(row.price + import_cost, 2)
 
     margin = score = None
-    publishable = row.clean and trusted and "new_vehicle_vat" not in analysis["warnings"]
-    if to_spain is not None and publishable:
-        margin = to_spain["margin"]
-        score = round(margin / to_spain["sale_value"], 6) if to_spain["sale_value"] > 0 else None
+    # El IVA de un coche casi nuevo solo se paga al importarlo.
+    vat_risk = row.country != "ES" and "new_vehicle_vat" in analysis["warnings"]
+    if sale and row.clean and trusted and not vat_risk:
+        margin = round(sale - (row.price if total_cost is None else total_cost), 2)
+        score = round(margin / sale, 6)
 
     has_own = bool(own) and trusted
     return {
@@ -408,9 +453,7 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
         "predicted_price": own,
         "absolute_margin": round(own - row.price, 2) if has_own else None,
         "bargain_score": round((own - row.price) / own, 6) if has_own else None,
-        "predicted_price_es": (
-            round(max(spain["value"] - row.repair.cost, 0.0), 2) if spain else None
-        ),
+        "predicted_price_es": sale,
         "estimated_import_cost": import_cost,
         "total_cost_es": total_cost,
         "cross_border_margin": margin,
@@ -429,7 +472,10 @@ def score_all(session: Session) -> dict:
     errors: dict[str, list[float]] = defaultdict(list)
     for row in rows:
         analysis = analyze(row, models)
-        values.append(_listing_values(row, analysis))
+        values.append(
+            _listing_values(row, analysis)
+            | {"duplicate_of_id": models.duplicates.get(row.listing_id)}
+        )
         # Cada coche se predice sin usar su propio anuncio: el error es honesto.
         local = analysis["markets"].get(row.country)
         if local and row.price >= _MIN_REAL_PRICE:
@@ -446,6 +492,7 @@ def score_all(session: Session) -> dict:
         "listings": len(rows),
         "scored": sum(v["predicted_price"] is not None for v in values),
         "excluded": sum(row.has_problem for row in rows),
+        "duplicates": len(models.duplicates),
         "opportunities": sum((v["cross_border_margin"] or 0) > 0 for v in values),
         "median_error": {
             market: {"error": round(median(errs), 4), "n": len(errs)}

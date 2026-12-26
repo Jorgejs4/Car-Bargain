@@ -72,7 +72,7 @@ def test_evaluate_with_matching_creates_notification(db_session) -> None:
     li = _make_listing(db_session)
     _make_snapshot(db_session, li.id, price=10000.0)
     li.country = "ES"
-    li.absolute_margin = 1000.0
+    li.cross_border_margin = 1000.0
     li.predicted_price_es = 11000.0
     db_session.commit()
 
@@ -173,3 +173,14 @@ def test_profit_filters_use_the_margin_in_spain(db_session) -> None:
 
     assert evaluate_alerts(db_session, "ana@example.com").notified == 1
     assert db_session.query(Notification).one().body["margin"] == 3000.0
+
+
+def test_repeated_ads_send_a_single_alert(db_session) -> None:
+    db_session.add(AlertPreference(user_key="ana@example.com", max_purchase_price=15000.0))
+    ads = [_make_listing(db_session, source_listing_id=city) for city in ("sevilla", "madrid")]
+    for li in ads:
+        _make_snapshot(db_session, li.id, price=10000.0)
+    ads[1].duplicate_of_id = ads[0].id
+    db_session.commit()
+
+    assert evaluate_alerts(db_session, "ana@example.com").notified == 1
