@@ -11,6 +11,7 @@ descripción, regenéralos con `scripts/export_vision_model.py`.
 archivo del modelo, `images.analyze` degrada con `cv_unavailable`.
 """
 
+import gc
 import logging
 import math
 from functools import lru_cache
@@ -216,6 +217,13 @@ def get_vision_analyzer() -> VisionAnalyzer:
         return _cached_analyzer()
     except (VisionUnavailableError, ImportError) as exc:
         raise VisionUnavailableError(str(exc)) from exc
+
+
+def release_vision_analyzer() -> None:
+    """Suelta el modelo de la memoria; se vuelve a cargar cuando haga falta."""
+    if _cached_analyzer.cache_info().currsize:
+        _cached_analyzer.cache_clear()
+        gc.collect()
 
 
 def analyze_image_file(analyzer: VisionAnalyzer, image_path: str) -> PhotoAnalysisResult:
