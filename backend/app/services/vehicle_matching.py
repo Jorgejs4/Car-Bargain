@@ -179,7 +179,7 @@ def match_vehicle(
     """Asigna (o crea) el vehículo del anuncio y devuelve el resultado del match.
 
     No persiste `vehicle_matches`; la ingesta lo hace con el `listing_id` real.
-    El commit lo decide el llamador.
+    El flush (que da `id` a un vehículo nuevo) y el commit los decide el llamador.
     """
     ident = _identity(nl)
     candidates = candidates or VehicleCandidates(session)
@@ -200,7 +200,6 @@ def match_vehicle(
         # Se consulta la marca antes de insertar para no contar dos veces el nuevo.
         known = candidates.for_brand(ident["brand"]) if ident.get("brand") else []
         session.add(candidate)
-        session.flush()
         known.append(candidate)
 
     return MatchResult(

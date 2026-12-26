@@ -383,3 +383,69 @@ def test_vehicles_are_read_once_per_brand(db_session) -> None:
     finally:
         event.remove(connection, "before_cursor_execute", _record)
     assert len(queries) == 1
+
+
+def _statements(session, listings) -> int:
+    """Ingesta `listings` y devuelve cuántas sentencias SQL se han enviado."""
+    from sqlalchemy import event
+
+    statements: list[str] = []
+
+    def _record(conn, cursor, statement, *args) -> None:
+        statements.append(statement)
+
+    connection = session.connection()
+    event.listen(connection, "before_cursor_execute", _record)
+    try:
+        result = ingest_listings(session, listings)
+    finally:
+        event.remove(connection, "before_cursor_execute", _record)
+    assert result.skipped == 0
+    return len(statements)
+
+
+def test_statements_do_not_grow_with_each_listing(db_session) -> None:
+    """La base está en otro continente: una consulta por anuncio son minutos."""
+    now = datetime.now(timezone.utc)
+    new = [_make_nl(source_listing_id=str(i), power_kw=50.0 + 5 * (i % 10)) for i in range(60)]
+    seen_again = [nl.model_copy(update={"scraped_at": now + timedelta(hours=6)}) for nl in new]
+    cheaper = [
+        nl.model_copy(update={"scraped_at": now + timedelta(hours=12), "price": 11000.0}) for nl in new
+    ]
+
+    assert _statements(db_session, new) <= 20
+    assert _statements(db_session, seen_again) <= 20
+    assert _statements(db_session, cheaper) <= 20
+    assert _count(db_session, Listing) == 60
+    assert _count(db_session, ListingSnapshot) == 120
+
+
+def test_same_listing_twice_in_one_batch(db_session) -> None:
+    first = _make_nl(price=12000.0)
+    second = _make_nl(price=11500.10, scraped_at=first.scraped_at + timedelta(minutes=1))
+
+    result = ingest_listings(db_session, [first, second])
+    db_session.commit()
+
+    assert (result.listings_created, result.listings_updated, result.skipped) == (1, 1, 0)
+    assert _count(db_session, Listing) == 1
+    assert _count(db_session, ListingSnapshot) == 2
+    events = db_session.scalars(select(ListingEvent).order_by(ListingEvent.id)).all()
+    assert [e.event_type for e in events] == [ListingEventType.LISTED, ListingEventType.PRICE_CHANGED]
+
+
+def test_bad_listing_does_not_lose_or_duplicate_the_rest_of_a_large_batch(db_session) -> None:
+    listings = [
+        _make_nl(source_listing_id=str(i), brand="V" * 200 if i in (7, 130) else "Volkswagen")
+        for i in range(150)
+    ]
+
+    result = ingest_listings(db_session, listings)
+    db_session.commit()
+
+    assert (result.listings_created, result.skipped) == (148, 2)
+    assert len(set(result.affected_listing_ids)) == 148
+    assert _count(db_session, Listing) == 148
+    assert _count(db_session, ListingSnapshot) == 148
+    assert _count(db_session, ListingEvent) == 148
+    assert _count(db_session, Vehicle) == 1
