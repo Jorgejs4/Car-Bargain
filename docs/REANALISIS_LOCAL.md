@@ -11,7 +11,7 @@ online, no a una base local.
 Antes de empezar, aplicar las migraciones del backend desplegado:
 
 ```powershell
-backend\.venv\Scripts\alembic.exe -c backend\alembic.ini upgrade head
+backend\.venv\Scripts\python.exe -m alembic -c backend\alembic.ini upgrade head
 ```
 
 Reanalizar todos los anuncios de una fuente:

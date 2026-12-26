@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { fetchListingDetail } from "@/lib/api";
+import { fetchListingDetail, type ListingDetail, type MarketValue, type MarketWarning } from "@/lib/api";
 import { DamageBadge, ReviewBadge, StatusBadge } from "@/components/Badge";
 import { PriceChart } from "@/components/PriceChart";
 import { ImageCarousel } from "@/components/ImageCarousel";
 import { StatusControl } from "@/components/StatusControl";
 import { FavoriteButton } from "@/components/FavoriteButton";
+import { conditionLabel, hasSellerProblem, sellerProblems } from "@/lib/condition";
 
 function fmtMoney(v: number | null, currency: string | null): string {
   if (v == null) return "—";
@@ -60,6 +61,116 @@ function Section({
   );
 }
 
+const countryNames = new Intl.DisplayNames("es", { type: "region" });
+
+function fmtMargin(v: number): React.ReactNode {
+  return (
+    <span className={v > 0 ? "text-green-600 dark:text-green-400" : "text-red-500 dark:text-red-400"}>
+      {v > 0 ? "+" : ""}{fmtMoney(v, "EUR")}
+    </span>
+  );
+}
+
+const MARKET_WARNINGS: Record<MarketWarning, string> = {
+  suspicious_price:
+    "El precio es muy inferior al de mercado. Suele deberse a un dato erróneo o a un problema no contado: compruébalo antes de tratarlo como oportunidad.",
+  auction:
+    "Es una subasta: el precio es la puja actual, no lo que costará el coche.",
+  new_vehicle_vat:
+    "Con 6.000 km o menos puede contar como vehículo nuevo y pagar el IVA en destino. Los costes no lo incluyen.",
+  unknown_co2:
+    "Se desconoce el CO₂, así que el impuesto español se calcula con el tipo máximo. El coste real puede ser menor.",
+};
+
+function MarketValueRow({ label, market }: { label: string; market: MarketValue }) {
+  return (
+    <SignalRow
+      label={`${label} · ${market.comparables} comparables`}
+      value={`${fmtMoney(market.value, "EUR")}${market.confidence === "medium" ? " (orientativo)" : ""}`}
+    />
+  );
+}
+
+function MarketSections({ listing }: { listing: ListingDetail }) {
+  const analysis = listing.market_analysis;
+  if (analysis?.excluded === "problem") {
+    return (
+      <Section title="Valor por país">
+        <p className="text-sm text-amber-700 dark:text-amber-300">
+          El vendedor declara una avería o un problema grave. El coche no se valora ni se usa como comparable.
+        </p>
+      </Section>
+    );
+  }
+  if (!analysis || (!analysis.europe && analysis.cheapest.length === 0)) {
+    return (
+      <Section title="Valor por país">
+        <p className="text-sm text-amber-700 dark:text-amber-300">
+          {analysis
+            ? "No hay al menos 3 coches comparables en ningún país, así que no se estima un valor."
+            : "Valoración pendiente."}
+        </p>
+      </Section>
+    );
+  }
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <Section title="Valor por país">
+        <div className="space-y-0.5">
+          {analysis.europe && <MarketValueRow label="Modelo europeo" market={analysis.europe} />}
+          {analysis.cheapest.map((country) => (
+            <MarketValueRow
+              key={country}
+              label={countryNames.of(country) ?? country}
+              market={analysis.markets[country]}
+            />
+          ))}
+          {analysis.repair.cost > 0 && (
+            <SignalRow
+              label={`Reparación estimada (${analysis.repair.damages.join(", ")})`}
+              value={`−${fmtMoney(analysis.repair.cost, "EUR")}`}
+            />
+          )}
+        </div>
+        <p className="mt-3 text-xs text-neutral-500">
+          Países de más barato a más caro. Precios de anuncio ajustados al año, los km y la potencia de este coche, no precios de venta cerrada.
+        </p>
+      </Section>
+
+      <Section title="Importar a cada país">
+        {analysis.destinations.length > 0 ? (
+          <div className="space-y-4">
+            {analysis.destinations.map((d) => (
+              <div key={d.country} className="space-y-0.5">
+                <h3 className="font-semibold">{countryNames.of(d.country) ?? d.country}</h3>
+                <SignalRow label="Venta estimada" value={fmtMoney(d.sale_value, "EUR")} />
+                {d.margin != null ? (
+                  <>
+                    <SignalRow label="Compra + importación" value={fmtMoney(d.total_cost, "EUR")} />
+                    <SignalRow label="Margen estimado" value={fmtMargin(d.margin)} />
+                  </>
+                ) : (
+                  <SignalRow label="Margen" value="Sin calcular: faltan los impuestos del país" />
+                )}
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="text-sm text-neutral-500">
+            No hay comparables suficientes en otros países.
+          </p>
+        )}
+        {analysis.warnings.map((warning) => (
+          <p key={warning} className="mt-3 text-sm text-amber-700 dark:text-amber-300">
+            {MARKET_WARNINGS[warning]}
+          </p>
+        ))}
+      </Section>
+    </div>
+  );
+}
+
 export const dynamic = "force-dynamic";
 
 export default async function ListingPage({
@@ -83,17 +194,15 @@ export default async function ListingPage({
   const damageTypes = (listing.photo_signals?.damage_types as string[] | undefined) ?? [];
   const cvProb = listing.photo_signals?.photo_damage_prob as number | undefined;
   const analyzedImages = listing.photo_signals?.analyzed_images as number | undefined;
-  const accFree = listing.condition_signals?.accident_free as boolean | undefined;
-  const accConf = listing.condition_signals?.confidence as number | undefined;
-  const keywords = (listing.condition_signals?.keywords_found as string[] | undefined) ?? [];
-  const textSignals = listing.text_signals;
-  const textProblem = textSignals?.has_problem === true
-    || listing.condition_signals?.has_problem === true
-    || ["has_accident", "has_engine_issue", "has_mechanical_issue", "has_gearbox_issue", "has_paper_issue", "not_running"].some((key) => listing.condition_signals?.[key] === true);
-  const textProblems = (textSignals?.problem_types as string[] | undefined)
-    ?? (listing.condition_signals?.problem_types as string[] | undefined)
-    ?? [];
-  const title = `${[vehicle?.brand, vehicle?.model].filter(Boolean).join(" ") || "Vehículo"} · ${textProblem ? "posible avería" : listing.text_signals == null ? "análisis pendiente" : "sin avería detectada"} · ${fmtMoney(listing.price, listing.currency)}`;
+  const signals = listing.text_signals ?? listing.condition_signals;
+  const accFree = signals?.accident_free as boolean | null | undefined;
+  const accConf = signals?.confidence as number | undefined;
+  const keywords = (signals?.keywords_found as string[] | undefined) ?? [];
+  const textProblem = hasSellerProblem(listing);
+  const textProblems = sellerProblems(listing);
+  const interiorImages = (listing.photo_signals?.interior_images as number | undefined) ?? 0;
+  const interiorDamage = (listing.photo_signals?.interior_damage_types as string[] | undefined) ?? [];
+  const title = `${[vehicle?.brand, vehicle?.model].filter(Boolean).join(" ") || "Vehículo"} · ${conditionLabel(listing)} · ${fmtMoney(listing.price, listing.currency)}`;
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-4 py-8">
@@ -190,17 +299,27 @@ export default async function ListingPage({
           )}
         </Section>
 
-        <Section title="Detección de daños (CV)">
+        <Section title="Estado del coche">
           {listing.photo_signals ? (
             <div className="space-y-0.5">
               <SignalRow
                 label="Probabilidad de daño"
                 value={cvProb != null ? `${(cvProb * 100).toFixed(0)}%` : "—"}
               />
-              <SignalRow label="Daño visible" value={hasDamage ? "Sí" : "No"} />
+              <SignalRow label="Daño exterior visible" value={hasDamage ? "Sí" : "No detectado"} />
               <SignalRow
                 label="Tipos de daño"
                 value={damageTypes.length ? damageTypes.join(", ") : "Ninguno"}
+              />
+              <SignalRow
+                label="Interior"
+                value={
+                  interiorImages === 0
+                    ? "Sin fotos analizadas"
+                    : interiorDamage.length
+                      ? interiorDamage.join(", ")
+                      : "Sin desgaste detectado"
+                }
               />
               <SignalRow label="Imágenes analizadas" value={analyzedImages ?? "—"} />
             </div>
@@ -213,7 +332,7 @@ export default async function ListingPage({
           <h3 className="mt-4 mb-2 text-xs font-bold uppercase tracking-wide text-neutral-500">
             Señales de texto
           </h3>
-          {listing.condition_signals ? (
+          {signals ? (
             <div className="space-y-0.5">
               <SignalRow
                 label="Sin accidentes"
@@ -241,7 +360,7 @@ export default async function ListingPage({
       </div>
 
       {listing.is_historical && <Section title="Razón de archivado"><p className="text-sm">{listing.status === "SOLD" ? "Marcado como vendido." : "Anuncio histórico o ya no localizado en la fuente."}</p></Section>}
-      {!listing.is_historical && listing.comparison_count < 3 && <Section title="Estado de valoración"><p className="text-sm text-amber-700 dark:text-amber-300">No hay suficientes unidades para comparar este modelo (hay {listing.comparison_count}). No se muestra como chollo hasta disponer de al menos 3 comparables.</p></Section>}
+      {!listing.is_historical && <MarketSections listing={listing} />}
 
       <Section title="Descripción y comentarios del vendedor">
         {listing.snapshots.some((s) => s.description || s.title) ? listing.snapshots.slice().reverse().map((s) => (

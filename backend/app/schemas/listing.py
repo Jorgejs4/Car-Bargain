@@ -95,5 +95,6 @@ class ListingDetail(ListingListItem):
     snapshots: list[ListingSnapshotRead]
     events: list[ListingEventRead]
     photo_analyses: list[PhotoAnalysisRead]
+    market_analysis: dict | None = None
     import_breakdown: dict | None = None
     market: dict | None = None

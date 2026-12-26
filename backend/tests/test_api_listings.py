@@ -104,40 +104,25 @@ def test_listings_filters(committed_session) -> None:
     assert client.get("/api/v1/listings", params={"model": "4"}).json()["total"] == 1
 
 
-def test_only_clean_excludes_text_problems_and_unknown(committed_session) -> None:
-    vehicle, _ = _seed_one(
-        committed_session,
-        listing_kwargs={
-            "source_listing_id": "clean",
-            "text_signals": {"deal_eligible": True, "has_problem": False},
-        },
-        snapshot_kwargs={"description": "Vehículo cuidado, documentación en regla."},
-    )
-    for source_id in ("clean-2", "clean-3"):
-        listing = helpers.make_listing(
+def test_only_clean_excludes_problems_unknown_and_unvalued(committed_session) -> None:
+    clean = {"deal_eligible": True, "has_problem": False}
+    problem = {"deal_eligible": False, "has_problem": True}
+    for source_id, signals, margin in (
+        ("clean", clean, 1500),
+        ("unvalued", clean, None),
+        ("problem", problem, 1500),
+        ("unknown", None, 1500),
+    ):
+        _, listing = _seed_one(
             committed_session,
-            vehicle=vehicle,
-            source_listing_id=source_id,
-            text_signals={"deal_eligible": True, "has_problem": False},
+            listing_kwargs={"source_listing_id": source_id, "text_signals": signals},
         )
-        helpers.make_snapshot(committed_session, listing, description="Vehículo cuidado.")
+        listing.absolute_margin = margin
     committed_session.commit()
-    _seed_one(
-        committed_session,
-        listing_kwargs={
-            "source_listing_id": "problem",
-            "text_signals": {"deal_eligible": False, "has_problem": True},
-        },
-    )
-    _seed_one(
-        committed_session,
-        listing_kwargs={"source_listing_id": "unknown", "text_signals": None},
-    )
 
     response = client.get("/api/v1/listings", params={"only_clean": "true"})
     assert response.status_code == 200
-    assert response.json()["total"] == 3
-    assert {item["source_listing_id"] for item in response.json()["items"]} == {"clean", "clean-2", "clean-3"}
+    assert [item["source_listing_id"] for item in response.json()["items"]] == ["clean"]
 
 
 def test_listings_pagination(committed_session) -> None:

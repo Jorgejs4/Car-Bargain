@@ -95,7 +95,8 @@ def test_ingest_runs_twice_is_idempotent_for_listing_count(monkeypatch) -> None:
     second = tasks.scrape_mobile_de(max_pages=1, enqueue_image_downloads=False)
 
     assert second["listings_created"] == 0
-    assert second["snapshots_appended"] == 24
+    # Sin cambios de precio, km o texto no se repite el snapshot.
+    assert second["snapshots_appended"] == 0
 
     from app.db.session import engine
 
@@ -133,7 +134,10 @@ def test_scrape_autoscout24_task_ingests(monkeypatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text=html)
 
-    scraper = AutoScout24Scraper(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    scraper = AutoScout24Scraper(
+        client=httpx.Client(transport=httpx.MockTransport(handler)), country_delay=0
+    )
+    monkeypatch.setattr(tasks, "models_for_run", lambda: ["bmw/320"])
     monkeypatch.setattr(tasks, "AutoScout24Scraper", lambda **kwargs: scraper)
     monkeypatch.setattr(tasks, "save_raw", lambda *a, **k: None)
 
@@ -298,15 +302,31 @@ def test_download_listing_images_reports_failures(monkeypatch, tmp_path) -> None
 
 
 def test_update_listing_status_task() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from app.db.session import engine
+    from app.models import ListingStatus
     from workers import tasks
 
-    result = tasks.update_listing_status(source="mobile_de")
+    listing_id = _make_committed_listing({})
+    with Session(engine) as db:
+        listing = db.get(Listing, listing_id)
+        listing.status = ListingStatus.ACTIVE
+        listing.last_seen_at = datetime.now(timezone.utc) - timedelta(days=30)
+        db.commit()
 
-    assert result == {
-        "source": "mobile_de",
-        "skipped": True,
-        "reason": "requires_complete_source_scan",
-    }
+    assert tasks.update_listing_status() == {"stale": 1}
+    with Session(engine) as db:
+        assert db.get(Listing, listing_id).status == ListingStatus.STALE
+
+
+def test_scheduled_tasks_exist_and_expire_before_the_next_round() -> None:
+    from workers import tasks  # noqa: F401
+    from workers.celery_app import celery_app
+
+    for entry in celery_app.conf.beat_schedule.values():
+        assert entry["task"] in celery_app.tasks
+        assert entry["options"]["expires"] < 6 * 3600
 
 
 def test_update_listing_statuses_requires_complete_scan() -> None:
@@ -541,3 +561,74 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
     assert result["enqueued"] == 2
     assert sorted(enqueued) == sorted([id_a, id_b])
     assert analyzed_id not in enqueued
+
+
+def test_models_rotate_and_cover_the_whole_list(monkeypatch) -> None:
+    from app.core.config import settings
+    from workers import tasks
+
+    monkeypatch.setattr(settings, "scraper_target_models", [f"m/{i}" for i in range(20)])
+    monkeypatch.setattr(settings, "scraper_models_per_run", 5)
+    turns = [tasks.models_for_run(now=turn * 6 * 3600) for turn in range(4)]
+    assert {model for turn in turns for model in turn} == set(settings.scraper_target_models)
+    assert tasks.models_for_run(now=0) == tasks.models_for_run(now=6 * 3600 - 1)
+
+
+def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
+    from app.db.session import engine
+    from app.models import Listing, Vehicle
+    from workers import tasks
+
+    listing_id = _make_committed_listing({})
+    with Session(engine) as db:
+        vehicle = Vehicle(brand="Volkswagen", model="Golf", year=2015)
+        db.add(vehicle)
+        db.flush()
+        listing = db.get(Listing, listing_id)
+        listing.url, listing.vehicle_id = "https://example.test/1", vehicle.id
+        db.commit()
+        assert tasks.pending_text_ids(db, 10) == [listing_id]
+
+    monkeypatch.setattr(
+        tasks,
+        "fetch_listing_detail",
+        lambda source, url: {"description": "Motorschaden, nicht fahrbereit.", "co2_g_km": 139.0},
+    )
+    assert tasks.enrich_listing_text(listing_id)["deal_eligible"] is False
+
+    with Session(engine) as db:
+        listing = db.get(Listing, listing_id)
+        assert listing.text_signals["has_problem"] is True
+        assert float(listing.vehicle.co2_g_km) == 139.0
+        # Ya leído con esta versión: no se vuelve a pedir.
+        assert tasks.pending_text_ids(db, 10) == []
+
+
+def test_enrich_keeps_the_ad_pending_when_the_site_blocks(monkeypatch) -> None:
+    from app.db.session import engine
+    from app.models import Listing
+    from workers import tasks
+
+    listing_id = _make_committed_listing({})
+    with Session(engine) as db:
+        db.get(Listing, listing_id).url = "https://example.test/1"
+        db.commit()
+
+    def _blocked(source, url):
+        request = httpx.Request("GET", url)
+        raise httpx.HTTPStatusError("403", request=request, response=httpx.Response(403, request=request))
+
+    monkeypatch.setattr(tasks, "fetch_listing_detail", _blocked)
+    assert tasks.enrich_listing_text(listing_id)["status"] == "blocked"
+    with Session(engine) as db:
+        assert tasks.pending_text_ids(db, 10) == [listing_id]
+
+
+def test_photo_sample_covers_the_whole_gallery() -> None:
+    from workers.tasks import _photo_sample
+
+    urls = [str(i) for i in range(40)]
+    sample = _photo_sample(urls)
+    assert len(sample) == len(set(sample)) == 16
+    assert int(sample[-1]) > 35
+    assert _photo_sample(urls[:5]) == urls[:5]

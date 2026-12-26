@@ -3,7 +3,8 @@
 - Upsert de listings por identidad `(source, source_listing_id)`.
 - Vehicle matching normalizado (Fase 5): `match_vehicle` asigna/crea el vehículo
   y conserva la traza en `vehicle_matches`.
-- Snapshots SIEMPRE append-only (nunca sobrescribir).
+- Snapshots append-only (nunca se sobrescriben). Solo se añade uno cuando cambia algo:
+  ver otra vez el mismo anuncio actualiza `last_seen_at` y nada más.
 - `condition_signals` de texto (lexicón DE/ES) en cada snapshot, con `confidence`+`source`.
 - Emite eventos `LISTED`, `PRICE_CHANGED`, `MILEAGE_CHANGED`, `DESCRIPTION_CHANGED`, `REAPPEARED`, `STATUS_CHANGED`.
 
@@ -12,8 +13,10 @@ El commit lo decide el llamador (task Celery / script); aquí solo se flushea.
 
 import logging
 from dataclasses import dataclass, field
+from decimal import Decimal
 
-from scrapers.base.condition import extract_condition_signals, language_for_country
+from scrapers.base.condition import extract_condition_signals, languages_for_country
+from scrapers.base.detail import seller_text
 from scrapers.base.models import NormalizedListing
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,20 +29,15 @@ from app.models import (
     ListingStatus,
     VehicleMatch,
 )
-from app.services.vehicle_matching import match_vehicle
+from app.services.vehicle_matching import VehicleCandidates, match_vehicle
 
 logger = logging.getLogger(__name__)
-
-# Idioma del lexicón según el país del anuncio.
-def _language_for(nl: NormalizedListing) -> str:
-    return language_for_country(nl.country)
-
 
 def _condition_signals_for(nl: NormalizedListing) -> dict:
     text = " ".join(part for part in (nl.title, nl.description, nl.seller_comment) if part)
     return extract_condition_signals(
         text,
-        lang=_language_for(nl),
+        lang=languages_for_country(nl.country),
         source="listing_text",
         title=nl.title,
         description=nl.description,
@@ -134,6 +132,35 @@ def _append_snapshot(session: Session, listing: Listing, nl: NormalizedListing) 
     return condition_signals
 
 
+def _keep_seller_text(nl: NormalizedListing, prev: ListingSnapshot | None) -> NormalizedListing:
+    """Conserva el comentario ya leído en la ficha cuando el listado no lo trae.
+
+    Las páginas de resultados no incluyen la descripción: su ausencia ahí no
+    significa que el vendedor la haya borrado.
+    """
+    updates = {
+        "description": seller_text(nl.description) or (seller_text(prev.description) if prev else None),
+        "seller_comment": seller_text(nl.seller_comment)
+        or (seller_text(prev.seller_comment) if prev else None),
+    }
+    return nl.model_copy(update=updates)
+
+
+def _snapshot_needed(prev: ListingSnapshot | None, nl: NormalizedListing) -> bool:
+    if prev is None or nl.is_historical:
+        return True
+    return (
+        prev.price != Decimal(str(nl.price)).quantize(Decimal("0.01"))
+        or prev.mileage != nl.mileage
+        or prev.title != nl.title
+        or prev.description != nl.description
+        or prev.seller_comment != nl.seller_comment
+        or _image_urls_changed(prev, nl)
+        # Dato que antes no se reconocía y el modelo de precios necesita.
+        or bool(nl.fuel and not (prev.raw_data or {}).get("fuel"))
+    )
+
+
 def _image_urls_changed(prev_snapshot: ListingSnapshot | None, nl: NormalizedListing) -> bool:
     """True si la lista de imágenes del snapshot previo difiere de la actual."""
     if prev_snapshot is None:
@@ -224,10 +251,12 @@ def _record_match(session: Session, listing: Listing, result, nl: NormalizedList
     session.flush()
 
 
-def _ingest_one(session: Session, nl: NormalizedListing) -> tuple[Listing, bool, ListingStatus | None, int, bool]:
-    """Ingesta un anuncio. Devuelve `(listing, created, prev_status, events, changed)`."""
+def _ingest_one(
+    session: Session, nl: NormalizedListing, candidates: VehicleCandidates
+) -> tuple[Listing, bool, int, bool, bool]:
+    """Ingesta un anuncio. Devuelve `(listing, created, events, changed, snapshot_added)`."""
     listing, created, prev_status = upsert_listing(session, nl)
-    result = match_vehicle(session, nl)
+    result = match_vehicle(session, nl, candidates)
     listing.vehicle_id = result.vehicle.id
     # Completa vehículos creados antes de que el scraper empezase a extraer
     # la versión desde el título (sin cambiar su identidad ni el histórico).
@@ -237,8 +266,14 @@ def _ingest_one(session: Session, nl: NormalizedListing) -> tuple[Listing, bool,
         result.vehicle.generation = nl.generation
     _record_match(session, listing, result, nl)
     prev_snapshot = _latest_snapshot(session, listing.id)
-    condition_signals = _append_snapshot(session, listing, nl)
-    listing.text_signals = condition_signals
+    nl = _keep_seller_text(nl, prev_snapshot)
+    snapshot_added = _snapshot_needed(prev_snapshot, nl)
+    if snapshot_added:
+        condition_signals = _append_snapshot(session, listing, nl)
+        # El análisis de la ficha (texto completo y estado declarado) es mejor
+        # que el del listado: no se degrada en cada pasada del scraper.
+        if not (listing.text_signals or {}).get("detail_fetched"):
+            listing.text_signals = condition_signals
     events = _emit_events(
         session, listing, nl, prev_snapshot, created=created, prev_status=prev_status
     )
@@ -248,18 +283,21 @@ def _ingest_one(session: Session, nl: NormalizedListing) -> tuple[Listing, bool,
         or events > 0
         or _image_urls_changed(prev_snapshot, nl)
     )
-    return listing, created, prev_status, events, changed
+    return listing, created, events, changed, snapshot_added
 
 
 def ingest_listings(session: Session, listings: list[NormalizedListing]) -> IngestResult:
     result = IngestResult()
+    candidates = VehicleCandidates(session)
     for nl in listings:
         try:
             with session.begin_nested():
-                listing, created, _prev_status, events, changed = _ingest_one(session, nl)
+                listing, created, events, changed, snapshot_added = _ingest_one(session, nl, candidates)
         except Exception:
             logger.exception("Fallo al ingestar anuncio %s/%s", nl.source, nl.source_listing_id)
             result.skipped += 1
+            # El savepoint puede haber deshecho vehículos recién creados.
+            candidates = VehicleCandidates(session)
             continue
         if created:
             result.listings_created += 1
@@ -268,6 +306,6 @@ def ingest_listings(session: Session, listings: list[NormalizedListing]) -> Inge
         result.affected_listing_ids.append(listing.id)
         if changed:
             result.changed_listing_ids.append(listing.id)
-        result.snapshots_appended += 1
+        result.snapshots_appended += int(snapshot_added)
         result.events_emitted += events
     return result

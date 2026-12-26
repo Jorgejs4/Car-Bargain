@@ -10,6 +10,8 @@ function fmtPrice(p: unknown): string {
   return `${p.toLocaleString("es-ES")}€`;
 }
 
+const REFRESH_MS = 15 * 60 * 1000;
+
 export function NotificationBell() {
   const router = useRouter();
   const [items, setItems] = useState<NotificationItem[]>([]);
@@ -30,7 +32,11 @@ export function NotificationBell() {
 
   useEffect(() => {
     const initial = window.setTimeout(() => { void load(); }, 0);
-    const t = setInterval(load, 60000);
+    // Los avisos se generan cuatro veces al día. Consultar más a menudo, o con
+    // la pestaña oculta, solo mantiene encendida la base de datos.
+    const t = setInterval(() => {
+      if (!document.hidden) void load();
+    }, REFRESH_MS);
     return () => {
       window.clearTimeout(initial);
       clearInterval(t);

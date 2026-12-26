@@ -1,8 +1,9 @@
 name: Trigger scrapers production
 
-# PAUSADO temporalmente mientras Neon recupera la cuota de transferencia.
-# Para reactivarlo, restaurar los triggers workflow_dispatch y schedule.
-on: []
+# Solo manual (pestaña Actions). El horario lo lleva Celery Beat en el worker:
+# GitHub desactiva los cron de un repositorio público tras 60 días sin actividad.
+on:
+  workflow_dispatch:
 
 jobs:
   trigger:
@@ -39,8 +40,9 @@ jobs:
           done
           overall_failed=0
           for source in autoscout24 coches-net mobile-de; do
-            pages=6
-            if [ "$source" = "mobile-de" ]; then pages=3; fi
+            pages=3
+            # AutoScout24 ya recorre 5 modelos x 8 países por página.
+            if [ "$source" = "autoscout24" ]; then pages=1; fi
             response_file=$(mktemp)
             if ! http_code=$(curl --location --post301 --fail-with-body --silent --show-error \
               --connect-timeout 15 --max-time 120 --retry-all-errors --retry 6 --retry-delay 10 \

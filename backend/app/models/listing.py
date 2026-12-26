@@ -109,6 +109,9 @@ class Listing(Base):
     estimated_import_cost: Mapped[float | None] = mapped_column()
     total_cost_es: Mapped[float | None] = mapped_column(index=True)
 
+    # Valor en cada país, modelo europeo, países más baratos y margen por destino.
+    market_analysis: Mapped[dict | None] = mapped_column(JSONB)
+
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
