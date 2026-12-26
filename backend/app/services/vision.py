@@ -1,11 +1,14 @@
-"""Motor de detección de daños visuales: CLIP zero-shot (open_clip + torch CPU).
+"""Motor de detección de daños visuales: CLIP zero-shot en ONNX de 8 bits.
 
 No es el modelo principal de valoración (invariante del dominio): sus salidas
-alimentan `photo_analyses`, `condition_signals`/`photo_signals` y el Risk Score.
+alimentan `photo_analyses`, `photo_signals` y el Risk Score, nunca el precio.
 
-Las dependencias (`torch`, `open_clip_torch`, `pillow`) se importan de forma
-perezosa para no engordar el entorno base; si no están instaladas, la tarea
-`images.analyze` degrada con `cv_unavailable` sin romper el pipeline.
+El servidor solo ejecuta la parte que mira la foto. Los vectores de las
+descripciones de abajo están ya calculados en `vision_labels.npz`; si cambias una
+descripción, regenéralos con `scripts/export_vision_model.py`.
+
+`onnxruntime` y `pillow` se importan de forma perezosa: sin ellos, o sin el
+archivo del modelo, `images.analyze` degrada con `cv_unavailable`.
 """
 
 import logging
@@ -13,9 +16,14 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
+
 from app.schemas.photo_analysis import PhotoAnalysisResult
 
 logger = logging.getLogger(__name__)
+
+MODEL_VERSION = "open_clip/ViT-B-32:laion400m_e32/int8-v3"
+_LABELS_PATH = Path(__file__).with_name("vision_labels.npz")
 
 CLEAN = "sin daños"
 INTERIOR_CLEAN = "interior correcto"
@@ -90,74 +98,83 @@ def damage_verdict(scores: dict[str, float], clean_label: str) -> tuple[str, flo
 
 
 class VisionUnavailableError(RuntimeError):
-    """El motor CV no está disponible (torch/open_clip no instalados o error de carga)."""
+    """El motor CV no está disponible (faltan dependencias o el archivo del modelo)."""
+
+
+def label_prompts() -> dict[str, dict[str, list[str]]]:
+    """Descripciones por grupo, en el orden de `vision_labels.npz`."""
+    return {"scenes": _SCENES, "exterior": _EXTERIOR, "interior": _INTERIOR}
+
+
+def load_label_vectors() -> dict[str, np.ndarray]:
+    """Vectores de las categorías; falla si no corresponden a las descripciones actuales."""
+    with np.load(_LABELS_PATH) as data:
+        if str(data["prompts"]) != repr(label_prompts()):
+            raise ValueError("vision_labels.npz no corresponde a las descripciones de vision.py")
+        return {group: data[group] for group in label_prompts()}
+
+
+# Normalización con la que se entrenó CLIP.
+_MEAN = np.array([0.48145466, 0.4578275, 0.40821073], dtype=np.float32)
+_STD = np.array([0.26862954, 0.26130258, 0.27577711], dtype=np.float32)
+_SIDE = 224
 
 
 class VisionAnalyzer:
     """Clasificador zero-shot por fotografía usando CLIP."""
 
-    def __init__(
-        self,
-        *,
-        model_name: str | None = None,
-        pretrained: str | None = None,
-        device: str | None = None,
-    ) -> None:
-        try:
-            import open_clip  # type: ignore[import-not-found]
-            import torch  # type: ignore[import-not-found]
-        except ImportError as exc:
-            raise VisionUnavailableError(
-                "torch/open_clip no están instalados (pip install -r requirements-cv.txt)"
-            ) from exc
+    model_version = MODEL_VERSION
 
+    def __init__(self, model_path: str | Path | None = None) -> None:
         from app.core.config import settings
 
-        self._model_name = model_name or settings.cv_model_name
-        self._pretrained = pretrained or settings.cv_pretrained
-        self.model_version = f"open_clip/{self._model_name}:{self._pretrained}/v2"
-        self._last_image: tuple | None = None
+        path = Path(model_path or settings.cv_model_path)
+        if not path.is_file():
+            raise VisionUnavailableError(f"No existe el modelo {path}")
+        try:
+            import onnxruntime  # type: ignore[import-not-found]
+            import PIL.Image  # noqa: F401  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise VisionUnavailableError(
+                "Faltan onnxruntime o pillow (pip install -r requirements-cv.txt)"
+            ) from exc
 
-        # Los pesos LAION-400M y OpenAI se entrenaron con QuickGELU. Sin indicarlo,
-        # open_clip solo avisa y el modelo clasifica bastante peor.
-        self._model, _, self._preprocess = open_clip.create_model_and_transforms(
-            self._model_name,
-            pretrained=self._pretrained,
-            force_quick_gelu=self._pretrained.startswith(("laion400m", "openai")),
+        # Un hilo y sin reserva de memoria: el worker tiene 0,2 vCPU y 512 MB.
+        options = onnxruntime.SessionOptions()
+        options.intra_op_num_threads = 1
+        options.enable_cpu_mem_arena = False
+        self._session = onnxruntime.InferenceSession(
+            str(path), options, providers=["CPUExecutionProvider"]
         )
-        self._tokenizer = open_clip.get_tokenizer(self._model_name)
-        self._device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self._model = self._model.to(self._device).eval()
-        logger.info("VisionAnalyzer listo: %s en %s", self.model_version, self._device)
+        self._last_image: tuple | None = None
+        vectors = load_label_vectors()
+        self._scenes = (list(_SCENES), vectors["scenes"])
+        self._exterior = (list(_EXTERIOR), vectors["exterior"])
+        self._interior = (list(_INTERIOR), vectors["interior"])
+        logger.info("VisionAnalyzer listo: %s", self.model_version)
 
-        self._scenes = self._encode_labels(_SCENES)
-        self._exterior = self._encode_labels(_EXTERIOR)
-        self._interior = self._encode_labels(_INTERIOR)
-
-    def _encode_labels(self, prompts: dict[str, list[str]]):
-        """Un vector normalizado por categoría: `(etiquetas, matriz)`."""
-        import torch
-
-        vectors = []
-        with torch.no_grad():
-            for texts in prompts.values():
-                features = self._model.encode_text(self._tokenizer(texts).to(self._device))
-                mean = (features / features.norm(dim=-1, keepdim=True)).mean(0)
-                vectors.append(mean / mean.norm())
-        return list(prompts), torch.stack(vectors)
-
-    def _encode_image(self, image_path: str):
-        import torch
+    @staticmethod
+    def _pixels(image_path: str) -> np.ndarray:
+        """Lado corto a 224, recorte central y normalización."""
         from PIL import Image
 
+        with Image.open(image_path) as source:
+            image = source.convert("RGB")
+        scale = _SIDE / min(image.size)
+        width, height = (max(_SIDE, round(side * scale)) for side in image.size)
+        left, top = (width - _SIDE) // 2, (height - _SIDE) // 2
+        image = image.resize((width, height), Image.Resampling.BICUBIC).crop(
+            (left, top, left + _SIDE, top + _SIDE)
+        )
+        pixels = (np.asarray(image, dtype=np.float32) / 255 - _MEAN) / _STD
+        return pixels.transpose(2, 0, 1)[None]
+
+    def _encode_image(self, image_path: str) -> np.ndarray:
         # Escena y estado se piden seguidos para la misma foto: se codifica una vez.
         if self._last_image and self._last_image[0] == image_path:
             return self._last_image[1]
-        with Image.open(image_path) as image:
-            inputs = self._preprocess(image.convert("RGB")).unsqueeze(0).to(self._device)
-        with torch.no_grad():
-            features = self._model.encode_image(inputs)[0]
-        features = features / features.norm()
+        features = self._session.run(None, {"x": self._pixels(image_path)})[0][0]
+        features = features / np.linalg.norm(features)
         self._last_image = (image_path, features)
         return features
 

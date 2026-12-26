@@ -540,6 +540,7 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
     id_a = _listing("P-1")
     id_b = _listing("P-2")
     analyzed_id = _listing("P-3")
+    repeated_id = _listing("P-4")
 
     with Session(engine) as db:
         db.add(
@@ -548,9 +549,22 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
                 image_url="https://pictures.mobile.de/1",
                 label="sin daños",
                 probability=0.9,
+                model_version=tasks.MODEL_VERSION,
                 analyzed_at=datetime.now(timezone.utc),
             )
         )
+        # Analizado con un detector anterior: hay que repetirlo.
+        db.add(
+            PhotoAnalysis(
+                listing_id=id_b,
+                image_url="https://pictures.mobile.de/1",
+                label="óxido",
+                probability=0.9,
+                model_version="open_clip/ViT-B-32:laion400m_e32",
+                analyzed_at=datetime.now(timezone.utc),
+            )
+        )
+        db.get(Listing, repeated_id).duplicate_of_id = id_a
         db.commit()
 
     monkeypatch.setattr(tasks, "get_vision_analyzer", lambda: object())
@@ -698,3 +712,22 @@ def test_spain_is_searched_in_depth_without_repeating_cars(monkeypatch) -> None:
     assert calls[0]["max_pages"] == settings.scraper_spain_pages
     turns = [tasks.models_for_run(now=t * 6 * 3600, size=2) for t in range(10)]
     assert {model for turn in turns for model in turn} == set(settings.scraper_target_models)
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_photos_are_deleted_after_the_analysis_unless_kept(monkeypatch, tmp_path, keep: bool) -> None:
+    from workers import tasks
+
+    listing_id = _make_committed_listing_with_images(tmp_path, ["https://pictures.mobile.de/1"])
+    monkeypatch.setattr("app.services.raw_store._DEFAULT_ROOT", tmp_path)
+    monkeypatch.setattr(tasks.settings, "cv_keep_photos", keep)
+    monkeypatch.setattr(tasks, "get_vision_analyzer", lambda: _FakeAnalyzer([("sin daños", 0.9)]))
+
+    assert tasks.analyze_listing_images(listing_id)["analyzed"] == 1
+    assert (tmp_path / "mobile_de" / "images" / "IMG-001").exists() is keep
+
+
+def test_photo_tasks_wait_for_the_rest() -> None:
+    from workers import tasks
+
+    assert tasks.download_listing_images.priority == tasks.analyze_listing_images.priority == 9

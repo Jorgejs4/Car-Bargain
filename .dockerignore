@@ -10,3 +10,4 @@ backups
 *.pyc
 __pycache__
 .env
+backend/cv_model

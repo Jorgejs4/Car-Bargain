@@ -6,6 +6,8 @@ Compartida por las tareas `images.download` (archivo raw) e `images.analyze`
 
 import json
 import logging
+import re
+import shutil
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -49,6 +51,16 @@ def _guess_extension(url: str, response: httpx.Response) -> str:
     return suffix if suffix in _IMAGE_SUFFIXES else "jpg"
 
 
+def _small(url: str) -> str:
+    """Miniatura de AutoScout24: el detector mira la foto a 224 píxeles."""
+    return re.sub(r"/1200x900\.webp$", "/480x360.webp", url)
+
+
+def delete_local_images(source: str, source_listing_id: str) -> None:
+    """Borra las fotos descargadas de un anuncio y su manifest."""
+    shutil.rmtree(_images_dir(source, source_listing_id), ignore_errors=True)
+
+
 def _image_client() -> httpx.Client:
     return httpx.Client(
         follow_redirects=True,
@@ -81,7 +93,7 @@ def ensure_local_images(source: str, source_listing_id: str, urls: list[str]) ->
                 if _available(url):
                     continue
                 try:
-                    response = client.get(url)
+                    response = client.get(_small(url))
                     response.raise_for_status()
                     ext = _guess_extension(url, response)
                     location = save_image(response.content, source, source_listing_id, f"{index:02d}.{ext}")

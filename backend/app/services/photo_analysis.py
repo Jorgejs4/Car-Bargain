@@ -13,9 +13,9 @@ from collections import Counter
 
 from app.core.config import settings
 from app.schemas.photo_analysis import PhotoAnalysisResult
-from app.services.vision import CLEAN, INTERIOR_CLEAN, INTERIOR_LABELS, INTERIOR_WORN
+from app.services.vision import CLEAN, INTERIOR_CLEAN, INTERIOR_LABELS
 
-_MIN_DAMAGE_PHOTOS = 2  # mínimo de fotos con daño para marcar has_visible_damage
+_MIN_DAMAGE_PHOTOS = 2  # mínimo de fotos con daño para avisar
 
 
 def aggregate_photo_signals(analyses: list[PhotoAnalysisResult]) -> dict | None:
@@ -39,11 +39,8 @@ def aggregate_photo_signals(analyses: list[PhotoAnalysisResult]) -> dict | None:
         for a in interior
         if a.label != INTERIOR_CLEAN and a.probability >= settings.damage_prob_min
     )
-    # Un asiento roto suele salir en una sola foto y basta con ella. El desgaste
-    # se confunde con fotos oscuras: hacen falta dos.
-    interior_damage = sorted(
-        label for label, n in found.items() if n >= (2 if label == INTERIOR_WORN else 1)
-    )
+    # Con una sola foto saltaba en 57 de 460 anuncios corrientes; con dos, en uno.
+    interior_damage = sorted(label for label, n in found.items() if n >= _MIN_DAMAGE_PHOTOS)
 
     return {
         "photo_damage_prob": round(max((a.probability for a in damaged), default=0.0), 4),

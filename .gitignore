@@ -17,6 +17,7 @@ celerybeat-schedule*
 # Datos y artefactos
 raw/
 data/
+backend/cv_model/
 dist/
 build/
 logs/

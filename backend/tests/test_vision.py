@@ -1,8 +1,8 @@
 import pytest
 from app.services.vision import (
+    VisionAnalyzer,
     VisionUnavailableError,
     analyze_image_file,
-    get_vision_analyzer,
 )
 
 
@@ -11,15 +11,19 @@ def test_analyze_image_file_missing_raises() -> None:
         analyze_image_file(object(), "no/existe.jpg")
 
 
-def test_get_vision_analyzer_raises_without_torch() -> None:
-    try:
-        import open_clip  # noqa: F401
-        import torch  # noqa: F401
+def test_analyzer_without_model_file_is_unavailable(tmp_path) -> None:
+    with pytest.raises(VisionUnavailableError):
+        VisionAnalyzer(tmp_path / "no-existe.onnx")
 
-        pytest.skip("torch/open_clip instalados; el fallo sin dependencias no aplica")
-    except ImportError:
-        with pytest.raises(VisionUnavailableError):
-            get_vision_analyzer()
+
+def test_saved_vectors_match_the_descriptions() -> None:
+    """Cambiar una descripción obliga a regenerar los vectores con el script."""
+    from app.services.vision import INTERIOR_LABELS, LABELS, load_label_vectors
+
+    vectors = load_label_vectors()
+    assert vectors["exterior"].shape == (len(LABELS), 512)
+    assert vectors["interior"].shape == (len(INTERIOR_LABELS), 512)
+    assert vectors["scenes"].shape == (4, 512)
 
 
 def test_labels_are_fixed_and_unique() -> None:

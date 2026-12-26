@@ -413,7 +413,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                 clean=is_clean_deal(
                     {"deal_eligible": r.deal_eligible == "true"}, r.photo_signals, r.needs_review
                 ),
-                repair=estimate_repairs(r.cosmetic_types, r.photo_signals),
+                repair=estimate_repairs(r.cosmetic_types),
                 active=r.status == ListingStatus.ACTIVE,
             )
         )
