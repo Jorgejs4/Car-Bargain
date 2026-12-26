@@ -8,11 +8,15 @@
 - `condition_signals` de texto (lexicón DE/ES) en cada snapshot, con `confidence`+`source`.
 - Emite eventos `LISTED`, `PRICE_CHANGED`, `MILEAGE_CHANGED`, `DESCRIPTION_CHANGED`, `REAPPEARED`, `STATUS_CHANGED`.
 
+Se trabaja por bloques: una lectura previa de lo que ya existe y escrituras agrupadas.
+El worker (Londres) y la base de datos (Ohio) están lejos, así que cada consulta suelta
+cuesta unos 90 ms. Si un bloque falla se divide hasta aislar el anuncio culpable.
+
 El commit lo decide el llamador (task Celery / script); aquí solo se flushea.
 """
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from decimal import Decimal
 
 from scrapers.base.condition import extract_condition_signals, languages_for_country
@@ -29,9 +33,12 @@ from app.models import (
     ListingStatus,
     VehicleMatch,
 )
-from app.services.vehicle_matching import VehicleCandidates, match_vehicle
+from app.services.vehicle_matching import MatchResult, VehicleCandidates, match_vehicle
 
 logger = logging.getLogger(__name__)
+
+_BATCH_SIZE = 100
+
 
 def _condition_signals_for(nl: NormalizedListing) -> dict:
     text = " ".join(part for part in (nl.title, nl.description, nl.seller_comment) if part)
@@ -58,19 +65,56 @@ class IngestResult:
     changed_listing_ids: list[int] = field(default_factory=list)
 
 
-def upsert_listing(session: Session, nl: NormalizedListing) -> tuple[Listing, bool, ListingStatus | None]:
+@dataclass
+class _Known:
+    """Lo que ya hay en la base de datos sobre los anuncios de un bloque."""
+
+    listings: dict[tuple[str, str], Listing]
+    snapshots: dict[int, ListingSnapshot]  # el último de cada listing
+    matches: dict[int, VehicleMatch]
+
+
+def _load_known(session: Session, batch: list[NormalizedListing]) -> _Known:
+    ids_by_source: dict[str, set[str]] = {}
+    for nl in batch:
+        ids_by_source.setdefault(nl.source, set()).add(nl.source_listing_id)
+    listings: dict[tuple[str, str], Listing] = {}
+    for source, source_ids in ids_by_source.items():
+        for listing in session.scalars(
+            select(Listing).where(Listing.source == source, Listing.source_listing_id.in_(source_ids))
+        ):
+            listings[(listing.source, listing.source_listing_id)] = listing
+    if not listings:
+        return _Known(listings, {}, {})
+
+    listing_ids = [listing.id for listing in listings.values()]
+    snapshots = session.scalars(
+        select(ListingSnapshot)
+        .where(ListingSnapshot.listing_id.in_(listing_ids))
+        .distinct(ListingSnapshot.listing_id)
+        .order_by(
+            ListingSnapshot.listing_id, ListingSnapshot.scraped_at.desc(), ListingSnapshot.id.desc()
+        )
+    )
+    matches = session.scalars(select(VehicleMatch).where(VehicleMatch.listing_id.in_(listing_ids)))
+    return _Known(
+        listings,
+        {snapshot.listing_id: snapshot for snapshot in snapshots},
+        {match.listing_id: match for match in matches},
+    )
+
+
+def _upsert_listing(
+    session: Session, nl: NormalizedListing, known: _Known
+) -> tuple[Listing, bool, ListingStatus | None]:
     """Crea o actualiza un listing. Devuelve `(listing, created, prev_status)`.
 
     `prev_status` es el estado previo si el listing ya existía (`None` si es
     nuevo). Reaparecer desde `STALE` o `REMOVED` reactiva a `ACTIVE`; desde
     `SOLD` no (la venta es terminal y requiere intervención manual).
     """
-    listing = session.scalar(
-        select(Listing).where(
-            Listing.source == nl.source,
-            Listing.source_listing_id == nl.source_listing_id,
-        )
-    )
+    key = (nl.source, nl.source_listing_id)
+    listing = known.listings.get(key)
     if listing is None:
         listing = Listing(
             source=nl.source,
@@ -85,7 +129,7 @@ def upsert_listing(session: Session, nl: NormalizedListing) -> tuple[Listing, bo
             status=ListingStatus.REMOVED if nl.is_historical else ListingStatus.ACTIVE,
         )
         session.add(listing)
-        session.flush()
+        known.listings[key] = listing
         return listing, True, None
 
     prev_status = listing.status
@@ -102,34 +146,33 @@ def upsert_listing(session: Session, nl: NormalizedListing) -> tuple[Listing, bo
     return listing, False, prev_status
 
 
-def _latest_snapshot(session: Session, listing_id: int) -> ListingSnapshot | None:
-    return session.scalar(
-        select(ListingSnapshot)
-        .where(ListingSnapshot.listing_id == listing_id)
-        .order_by(ListingSnapshot.scraped_at.desc())
-        .limit(1)
-    )
+def _price(nl: NormalizedListing) -> Decimal:
+    """Precio tal como lo guarda la columna `Numeric(12, 2)`."""
+    return Decimal(str(nl.price)).quantize(Decimal("0.01"))
 
 
-def _append_snapshot(session: Session, listing: Listing, nl: NormalizedListing) -> dict:
-    condition_signals = _condition_signals_for(nl)
-    session.add(
-        ListingSnapshot(
-            listing_id=listing.id,
-            scraped_at=nl.scraped_at,
-            price=nl.price,
-            currency=nl.currency,
-            mileage=nl.mileage,
-            title=nl.title,
-            description=nl.description,
-            seller_comment=nl.seller_comment,
-            seller_type=nl.seller_type,
-            location=nl.city,
-            condition_signals=condition_signals,
-            raw_data=nl.model_dump(mode="json"),
-        )
+def _append_snapshot(
+    session: Session, listing: Listing, nl: NormalizedListing, known: _Known
+) -> ListingSnapshot:
+    snapshot = ListingSnapshot(
+        listing_id=listing.id,
+        scraped_at=nl.scraped_at,
+        price=_price(nl),
+        currency=nl.currency,
+        mileage=nl.mileage,
+        title=nl.title,
+        description=nl.description,
+        seller_comment=nl.seller_comment,
+        seller_type=nl.seller_type,
+        location=nl.city,
+        condition_signals=_condition_signals_for(nl),
+        raw_data=nl.model_dump(mode="json"),
     )
-    return condition_signals
+    session.add(snapshot)
+    latest = known.snapshots.get(listing.id)
+    if latest is None or snapshot.scraped_at >= latest.scraped_at:
+        known.snapshots[listing.id] = snapshot
+    return snapshot
 
 
 def _keep_seller_text(nl: NormalizedListing, prev: ListingSnapshot | None) -> NormalizedListing:
@@ -150,7 +193,7 @@ def _snapshot_needed(prev: ListingSnapshot | None, nl: NormalizedListing) -> boo
     if prev is None or nl.is_historical:
         return True
     return (
-        prev.price != Decimal(str(nl.price)).quantize(Decimal("0.01"))
+        prev.price != _price(nl)
         or prev.mileage != nl.mileage
         or prev.title != nl.title
         or prev.description != nl.description
@@ -229,11 +272,13 @@ def _emit_events(
     return len(events)
 
 
-def _record_match(session: Session, listing: Listing, result, nl: NormalizedListing) -> None:
+def _record_match(
+    session: Session, listing: Listing, result: MatchResult, nl: NormalizedListing, known: _Known
+) -> None:
     """Upsert de la traza de matching en `vehicle_matches` (una fila por listing)."""
-    match = session.scalar(select(VehicleMatch).where(VehicleMatch.listing_id == listing.id))
+    match = known.matches.get(listing.id)
     if match is None:
-        match = VehicleMatch(listing_id=listing.id)
+        match = known.matches[listing.id] = VehicleMatch(listing_id=listing.id)
         session.add(match)
     match.vehicle_id = result.vehicle.id
     match.strategy = result.strategy
@@ -248,64 +293,92 @@ def _record_match(session: Session, listing: Listing, result, nl: NormalizedList
         "transmission": nl.transmission,
     }
     match.source = "vehicle_matching"
-    session.flush()
 
 
-def _ingest_one(
-    session: Session, nl: NormalizedListing, candidates: VehicleCandidates
-) -> tuple[Listing, bool, int, bool, bool]:
-    """Ingesta un anuncio. Devuelve `(listing, created, events, changed, snapshot_added)`."""
-    listing, created, prev_status = upsert_listing(session, nl)
+def _match(session: Session, nl: NormalizedListing, candidates: VehicleCandidates) -> MatchResult:
     result = match_vehicle(session, nl, candidates)
-    listing.vehicle_id = result.vehicle.id
     # Completa vehículos creados antes de que el scraper empezase a extraer
     # la versión desde el título (sin cambiar su identidad ni el histórico).
     if not result.vehicle.variant and nl.variant:
         result.vehicle.variant = nl.variant
     if not result.vehicle.generation and nl.generation:
         result.vehicle.generation = nl.generation
-    _record_match(session, listing, result, nl)
-    prev_snapshot = _latest_snapshot(session, listing.id)
-    nl = _keep_seller_text(nl, prev_snapshot)
-    snapshot_added = _snapshot_needed(prev_snapshot, nl)
-    if snapshot_added:
-        condition_signals = _append_snapshot(session, listing, nl)
-        # El análisis de la ficha (texto completo y estado declarado) es mejor
-        # que el del listado: no se degrada en cada pasada del scraper.
-        if not (listing.text_signals or {}).get("detail_fetched"):
-            listing.text_signals = condition_signals
-    events = _emit_events(
-        session, listing, nl, prev_snapshot, created=created, prev_status=prev_status
-    )
-    changed = not nl.is_historical and (
-        created
-        or prev_status in (ListingStatus.REMOVED, ListingStatus.STALE)
-        or events > 0
-        or _image_urls_changed(prev_snapshot, nl)
-    )
-    return listing, created, events, changed, snapshot_added
+    return result
+
+
+def _ingest_batch(
+    session: Session, batch: list[NormalizedListing], candidates: VehicleCandidates
+) -> IngestResult:
+    """Ingesta un bloque con un envío por fase: vehículos, listings y su histórico.
+
+    Cada fase necesita los ids que genera la anterior.
+    """
+    totals = IngestResult()
+    known = _load_known(session, batch)
+
+    matches = [_match(session, nl, candidates) for nl in batch]
+    session.flush()
+
+    upserts = []
+    for nl, match in zip(batch, matches, strict=True):
+        upsert = _upsert_listing(session, nl, known)
+        upsert[0].vehicle_id = match.vehicle.id
+        upserts.append(upsert)
+    session.flush()
+
+    for nl, match, (listing, created, prev_status) in zip(batch, matches, upserts, strict=True):
+        _record_match(session, listing, match, nl, known)
+        prev_snapshot = known.snapshots.get(listing.id)
+        nl = _keep_seller_text(nl, prev_snapshot)
+        if _snapshot_needed(prev_snapshot, nl):
+            snapshot = _append_snapshot(session, listing, nl, known)
+            totals.snapshots_appended += 1
+            # El análisis de la ficha (texto completo y estado declarado) es mejor
+            # que el del listado: no se degrada en cada pasada del scraper.
+            if not (listing.text_signals or {}).get("detail_fetched"):
+                listing.text_signals = snapshot.condition_signals
+        events = _emit_events(
+            session, listing, nl, prev_snapshot, created=created, prev_status=prev_status
+        )
+        totals.events_emitted += events
+        if created:
+            totals.listings_created += 1
+        else:
+            totals.listings_updated += 1
+        totals.affected_listing_ids.append(listing.id)
+        if not nl.is_historical and (
+            created
+            or prev_status in (ListingStatus.REMOVED, ListingStatus.STALE)
+            or events > 0
+            or _image_urls_changed(prev_snapshot, nl)
+        ):
+            totals.changed_listing_ids.append(listing.id)
+    session.flush()
+    return totals
 
 
 def ingest_listings(session: Session, listings: list[NormalizedListing]) -> IngestResult:
     result = IngestResult()
     candidates = VehicleCandidates(session)
-    for nl in listings:
+    pending = [listings[i : i + _BATCH_SIZE] for i in range(0, len(listings), _BATCH_SIZE)]
+    pending.reverse()
+    while pending:
+        batch = pending.pop()
         try:
-            with session.begin_nested():
-                listing, created, events, changed, snapshot_added = _ingest_one(session, nl, candidates)
+            # Sin autoflush: cada consulta intermedia partiría las escrituras agrupadas.
+            with session.no_autoflush, session.begin_nested():
+                done = _ingest_batch(session, batch, candidates)
         except Exception:
-            logger.exception("Fallo al ingestar anuncio %s/%s", nl.source, nl.source_listing_id)
-            result.skipped += 1
             # El savepoint puede haber deshecho vehículos recién creados.
             candidates = VehicleCandidates(session)
+            if len(batch) > 1:
+                middle = len(batch) // 2
+                pending += [batch[middle:], batch[:middle]]
+                continue
+            nl = batch[0]
+            logger.exception("Fallo al ingestar anuncio %s/%s", nl.source, nl.source_listing_id)
+            result.skipped += 1
             continue
-        if created:
-            result.listings_created += 1
-        else:
-            result.listings_updated += 1
-        result.affected_listing_ids.append(listing.id)
-        if changed:
-            result.changed_listing_ids.append(listing.id)
-        result.snapshots_appended += int(snapshot_added)
-        result.events_emitted += events
+        for item in fields(IngestResult):
+            setattr(result, item.name, getattr(result, item.name) + getattr(done, item.name))
     return result
