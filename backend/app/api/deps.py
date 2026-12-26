@@ -8,7 +8,7 @@ INTERNAL_KEY_HEADER = "X-Internal-Key"
 
 
 def require_internal_key(x_internal_key: str = Header(alias=INTERNAL_KEY_HEADER, default="")) -> None:
-    """Protege los endpoints `/internal/*` (disparo manual, no públicos).
+    """Protege `/internal/*` y las operaciones que modifican anuncios.
 
     Comparación timing-safe contra `internal_api_key` de la configuración.
     """

@@ -3,7 +3,7 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { fetchBrands, fetchModels, fetchVariants, saveSearch } from "@/lib/api";
-import { FUEL_OPTIONS, SELLER_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
+import { brandLabel, FUEL_OPTIONS, SELLER_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
 import { buttonPrimary, buttonSecondary, controlClass, Field, Notice } from "@/components/ui";
 
 const REGION_OPTIONS = [
@@ -122,7 +122,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
         )}
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
-          {select("brand", "Marca", plain(brands), "Todas")}
+          {select("brand", "Marca", brands.map((item) => ({ value: item, label: brandLabel(item) })), "Todas")}
           {select("model", "Modelo", plain(brand ? models : []), "Todos", !brand)}
           {select("variant", "Versión", plain(model ? variants : []), "Todas", !model)}
           {mode !== "import" && select("region", "País de origen", REGION_OPTIONS, "Toda Europa")}

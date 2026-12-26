@@ -25,6 +25,7 @@
 - Guía de scrapers (estado y cómo construir cada uno): `docs/SCRAPERS.md`
 - Worker Celery (desde `backend/`): `.venv\Scripts\celery.exe -A workers.celery_app worker --loglevel=info`
 - Beat Celery (desde `backend/`): `.venv\Scripts\celery.exe -A workers.celery_app beat --loglevel=info`
+- Corregir a mano el estado de un anuncio (requiere `X-Internal-Key`; no está en la web): `PATCH /api/v1/listings/{id}/status` con `{"status": "ACTIVE|STALE|REMOVED|SOLD"}`
 - Trigger manual de un scraper (requiere `X-Internal-Key`): `POST /internal/scrapers/{mobile-de|autoscout24|coches-net}` con `{"max_pages": N}`
 
 ## Convenciones
