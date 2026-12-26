@@ -13,3 +13,5 @@ python-dotenv>=1.0
 boto3>=1.34
 rapidfuzz>=3.14
 numpy>=2.0
+# kombu lo importa para hablar con Redis y no lo declara como dependencia.
+packaging>=24
