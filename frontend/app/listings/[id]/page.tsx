@@ -260,7 +260,7 @@ function ConditionPanel({ listing }: { listing: ListingDetail }) {
   const photos = listing.photo_signals;
   const signals = listing.text_signals ?? listing.condition_signals;
   const damages = (photos?.damage_types as string[] | undefined) ?? [];
-  // El detector se deja la mitad de los golpes: no ver nada no significa que esté bien.
+  // El detector se deja uno de cada cuatro golpes: no ver nada no significa que esté bien.
   const exteriorText = photos?.has_visible_damage === true
     ? `Posible (${damages.join(", ") || "sin concretar"}). Revisa las fotos`
     : photos?.exterior_images === 0 ? "Sin fotos analizadas" : "Sin avisos. Revisa las fotos igualmente";

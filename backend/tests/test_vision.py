@@ -65,3 +65,32 @@ def test_exterior_and_interior_labels_do_not_overlap() -> None:
     from app.services.vision import INTERIOR_LABELS, LABELS
 
     assert not set(LABELS) & set(INTERIOR_LABELS)
+
+
+def test_trained_detector_decides_and_descriptions_name_the_damage() -> None:
+    import numpy as np
+    from app.services.vision import (
+        _EXTERIOR,
+        CLEAN,
+        DAMAGE_WEIGHTS_PATH,
+        load_label_vectors,
+    )
+
+    with np.load(DAMAGE_WEIGHTS_PATH) as data:
+        weights, bias = data["weights"], float(data["bias"])
+    assert weights.shape == (512,)
+
+    analyzer = VisionAnalyzer.__new__(VisionAnalyzer)  # sin cargar el modelo de 91 MB
+    analyzer._exterior = (list(_EXTERIOR), load_label_vectors()["exterior"])
+    analyzer._damage = (weights, bias)
+    direction = weights / np.linalg.norm(weights)
+
+    analyzer._last_image = ("golpe.jpg", direction)
+    damaged = analyzer.classify("golpe.jpg")
+    assert damaged.label != CLEAN and damaged.label in _EXTERIOR
+    assert damaged.probability > 0.5
+
+    analyzer._last_image = ("sano.jpg", -direction)
+    clean = analyzer.classify("sano.jpg")
+    assert clean.label == CLEAN
+    assert clean.probability > 0.5

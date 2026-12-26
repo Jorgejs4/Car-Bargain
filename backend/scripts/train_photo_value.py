@@ -80,8 +80,9 @@ def encode_all(client: httpx.Client, listings: list[dict], cache: Path, threads:
         urls = listing["image_urls"] or []
         if len(urls) > _SAMPLE:
             urls = [urls[i * len(urls) // _SAMPLE] for i in range(_SAMPLE)]
-        vectors = [local.analyzer.encode(io.BytesIO(p)) for p in downloads.map(photo, urls) if p]
-        np.savez(target, v=np.array(vectors, dtype=np.float16))
+        photos = [(n, p) for n, p in enumerate(downloads.map(photo, urls)) if p]
+        vectors = [local.analyzer.encode(io.BytesIO(p)) for _, p in photos]
+        np.savez(target, v=np.array(vectors, dtype=np.float16), n=np.array([n for n, _ in photos]))
 
     with ThreadPoolExecutor(2 * threads) as downloads, ThreadPoolExecutor(threads) as workers:
         for done, _ in enumerate(workers.map(encode, listings), start=1):

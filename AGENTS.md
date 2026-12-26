@@ -34,7 +34,7 @@
 - Config vía `app/core/config.py` (pydantic-settings, lee `.env` de la raíz del repo).
 - DB: servicios en Docker Compose; datos reales en `carbargains` (no usar una DB distinta en dev salvo tests).
 - **100% free tier:** Oracle Cloud Always Free + Cloudflare R2 + GitHub Actions (repo público). No introducir servicios de pago.
-- Los avisos de daños en fotos (CV, CLIP zero-shot) no cambian el precio. La nota de las fotos (`photo_value.py`) sí: ajusta los comparables como el año o los kilómetros.
+- Los avisos de daños en fotos (carrocería: CLIP con pesos entrenados; interior: CLIP zero-shot) no cambian el precio. La nota de las fotos (`photo_value.py`) sí: ajusta los comparables como el año o los kilómetros.
 
 ## Invariantes del dominio (no violar)
 

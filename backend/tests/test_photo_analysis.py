@@ -22,13 +22,13 @@ def test_aggregate_no_damage_detected() -> None:
     assert signals["analyzed_images"] == 3
 
 
-def test_single_damage_not_enough() -> None:
-    """Una sola foto con daño no marca el coche como dañado (evita falsos positivos)."""
+def test_one_exterior_photo_is_enough_but_interior_needs_two() -> None:
     signals = aggregate_photo_signals(
-        [_result("sin daños", 0.9), _result("óxido", 0.8)]
+        [_result("sin daños", 0.9), _result("óxido", 0.6), _result("tapicería dañada", 0.9)]
     )
-    assert signals["has_visible_damage"] is False
-    assert signals["damaged_images"] == 1
+    assert signals["has_visible_damage"] is True
+    assert signals["damage_types"] == ["óxido"]
+    assert signals["has_interior_damage"] is False
 
 
 def test_aggregate_with_damage() -> None:

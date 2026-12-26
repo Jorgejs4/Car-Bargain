@@ -15,16 +15,17 @@ from app.core.config import settings
 from app.schemas.photo_analysis import PhotoAnalysisResult
 from app.services.vision import CLEAN, INTERIOR_CLEAN, INTERIOR_LABELS
 
-_MIN_DAMAGE_PHOTOS = 2  # mínimo de fotos con daño para avisar
+# El detector de carrocería está entrenado y le basta una foto; el de interior, no:
+# con una sola saltaba en 57 de 460 anuncios corrientes; con dos, en uno.
+_MIN_EXTERIOR_PHOTOS = 1
+_MIN_INTERIOR_PHOTOS = 2
 
 
 def aggregate_photo_signals(analyses: list[PhotoAnalysisResult]) -> dict | None:
     """Agrega los resultados por foto en un único dict para `listings.photo_signals`.
 
-    Solo marca `has_visible_damage=True` cuando al menos `_MIN_DAMAGE_PHOTOS`
-    fotos distintas superan el umbral de probabilidad. Esto evita que un único
-    falso positivo (reflejo mal clasificado como "cristal roto") contamine
-    todo el anuncio.
+    Avisa cuando superan el umbral de probabilidad tantas fotos como indican
+    `_MIN_EXTERIOR_PHOTOS` y `_MIN_INTERIOR_PHOTOS`.
     """
     if not analyses:
         return None
@@ -39,12 +40,11 @@ def aggregate_photo_signals(analyses: list[PhotoAnalysisResult]) -> dict | None:
         for a in interior
         if a.label != INTERIOR_CLEAN and a.probability >= settings.interior_damage_prob_min
     )
-    # Con una sola foto saltaba en 57 de 460 anuncios corrientes; con dos, en uno.
-    interior_damage = sorted(label for label, n in found.items() if n >= _MIN_DAMAGE_PHOTOS)
+    interior_damage = sorted(label for label, n in found.items() if n >= _MIN_INTERIOR_PHOTOS)
 
     return {
         "photo_damage_prob": round(max((a.probability for a in damaged), default=0.0), 4),
-        "has_visible_damage": len(damaged) >= _MIN_DAMAGE_PHOTOS,
+        "has_visible_damage": len(damaged) >= _MIN_EXTERIOR_PHOTOS,
         "damage_types": sorted({a.label for a in damaged}),
         "analyzed_images": len(analyses),
         "damaged_images": len(damaged),

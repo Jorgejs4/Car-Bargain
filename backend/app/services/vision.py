@@ -23,8 +23,10 @@ from app.schemas.photo_analysis import PhotoAnalysisResult
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "open_clip/ViT-B-32:laion400m_e32/int8-v3"
+MODEL_VERSION = "open_clip/ViT-B-32:laion400m_e32/int8-v4"
 _LABELS_PATH = Path(__file__).with_name("vision_labels.npz")
+# Pesos del detector de carrocería (`scripts/train_damage_detector.py`).
+DAMAGE_WEIGHTS_PATH = Path(__file__).with_name("damage_weights.npz")
 
 CLEAN = "sin daños"
 INTERIOR_CLEAN = "interior correcto"
@@ -155,6 +157,8 @@ class VisionAnalyzer:
         self._scenes = (list(_SCENES), vectors["scenes"])
         self._exterior = (list(_EXTERIOR), vectors["exterior"])
         self._interior = (list(_INTERIOR), vectors["interior"])
+        with np.load(DAMAGE_WEIGHTS_PATH) as data:
+            self._damage = (data["weights"], float(data["bias"]))
         logger.info("VisionAnalyzer listo: %s", self.model_version)
 
     @staticmethod
@@ -198,8 +202,21 @@ class VisionAnalyzer:
         )
 
     def classify(self, image_path: str) -> PhotoAnalysisResult:
-        """Estado de la carrocería en una foto exterior."""
-        return self._result(self._scores(image_path, self._exterior), CLEAN)
+        """Estado de la carrocería en una foto exterior.
+
+        Si hay daño lo decide el detector entrenado; las descripciones solo le ponen nombre.
+        """
+        weights, bias = self._damage
+        probability = 1 / (1 + math.exp(-(float(self._encode_image(image_path) @ weights) + bias)))
+        label = CLEAN
+        if probability >= 0.5:
+            scores = self._scores(image_path, self._exterior)
+            label = max((name for name in scores if name != CLEAN), key=scores.__getitem__)
+        return PhotoAnalysisResult(
+            label=label,
+            probability=max(probability, 1 - probability),
+            model_version=self.model_version,
+        )
 
     def classify_interior(self, image_path: str) -> PhotoAnalysisResult:
         """Estado de asientos, volante y salpicadero en una foto interior."""
