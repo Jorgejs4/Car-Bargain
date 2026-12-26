@@ -1,8 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
 import { evaluateAlerts, fetchPreferences, savePreferences, type AlertPreferences } from "@/lib/api";
+import { buttonPrimary, buttonSecondary, controlClass, Field, Notice, Page, PageHeader, Panel } from "@/components/ui";
+import { FUEL_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
+
+type NumberKey =
+  | "max_purchase_price" | "max_total_cost" | "min_profit" | "min_roi"
+  | "min_bargain_score" | "max_risk_score" | "max_mileage" | "year_min";
 
 function numOrNull(v: string): number | null {
   if (v === "" || v === undefined) return null;
@@ -34,6 +39,7 @@ export default function PreferenciasPage() {
   const [evaluating, setEvaluating] = useState(false);
   const [lastResult, setLastResult] = useState<{checked: number; matched: number; notified: number; deduped: number} | null>(null);
   const [savedAt, setSavedAt] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     fetchPreferences()
@@ -41,7 +47,7 @@ export default function PreferenciasPage() {
         setPrefs({ ...EMPTY, ...p, brands: p.brands ?? [] });
         setBrandsInput((p.brands ?? []).join(", "));
       })
-      .catch(() => {});
+      .catch(() => setError("No se pudieron cargar tus preferencias. Recarga la página antes de guardar."));
   }, []);
 
   function update<K extends keyof AlertPreferences>(key: K, value: AlertPreferences[K]) {
@@ -50,6 +56,8 @@ export default function PreferenciasPage() {
 
   async function onSave() {
     setSaving(true);
+    setError(null);
+    setSavedAt(null);
     try {
       const payload: AlertPreferences = {
         ...prefs,
@@ -61,6 +69,8 @@ export default function PreferenciasPage() {
       const saved = await savePreferences(payload);
       setPrefs({ ...EMPTY, ...saved, brands: saved.brands ?? [] });
       setSavedAt(new Date().toLocaleTimeString("es-ES"));
+    } catch {
+      setError("No se pudieron guardar las preferencias. Inténtalo de nuevo.");
     } finally {
       setSaving(false);
     }
@@ -68,232 +78,106 @@ export default function PreferenciasPage() {
 
   async function onEvaluate() {
     setEvaluating(true);
+    setError(null);
+    setLastResult(null);
     try {
       const r = await evaluateAlerts();
       setLastResult(r);
+    } catch {
+      setError("No se pudo completar la búsqueda. Inténtalo de nuevo.");
     } finally {
       setEvaluating(false);
     }
   }
 
+  const number = (key: NumberKey, label: string, placeholder: string, percent = false) => {
+    const value = prefs[key];
+    return (
+      <Field label={label}>
+        <input
+          type="number"
+          min={0}
+          max={percent ? 100 : undefined}
+          className={controlClass}
+          value={value == null ? "" : percent ? Math.round(value * 100) : value}
+          placeholder={`Por ejemplo, ${placeholder}`}
+          onChange={(e) => {
+            const parsed = numOrNull(e.target.value);
+            update(key, percent && parsed != null ? parsed / 100 : parsed);
+          }}
+        />
+      </Field>
+    );
+  };
+  const select = (key: "fuel" | "transmission" | "region", label: string, all: string, options: { value: string; label: string }[]) => (
+    <Field label={label}>
+      <select className={controlClass} value={prefs[key] ?? ""} onChange={(e) => update(key, e.target.value || null)}>
+        <option value="">{all}</option>
+        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+      </select>
+    </Field>
+  );
+  const channel = (key: "notify_web" | "notify_email", label: string) => (
+    <label className="flex min-h-10 items-center gap-3">
+      <input type="checkbox" className="size-5 accent-primary" checked={prefs[key]} onChange={(e) => update(key, e.target.checked)} />
+      {label}
+    </label>
+  );
+
   return (
-    <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
-      <div>
-        <Link href="/" className="text-sm text-blue-600 hover:underline dark:text-blue-400">
-          ← Volver
-        </Link>
-        <h1 className="mt-2 text-2xl font-bold">Preferencias de alertas</h1>
-        <p className="text-sm text-neutral-500 dark:text-neutral-400">
-          Te avisaremos cuando aparezca un anuncio que cumpla todos estos filtros.
-        </p>
-      </div>
+    <Page width="narrow">
+      <PageHeader title="Configurar avisos">
+        Recibirás un aviso cuando un coche cumpla todos estos criterios. Deja vacío lo que no te importe.
+      </PageHeader>
 
-      <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
-        <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-neutral-500">Presupuesto</h2>
-        <div className="grid gap-3 md:grid-cols-2">
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Precio max. del coche (€)
-            <input
-              type="number"
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.max_purchase_price ?? ""}
-              onChange={(e) => update("max_purchase_price", numOrNull(e.target.value))}
-              placeholder="15000"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Coste total max. en España (€)
-            <input
-              type="number"
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.max_total_cost ?? ""}
-              onChange={(e) => update("max_total_cost", numOrNull(e.target.value))}
-              placeholder="20000"
-            />
-          </label>
+      <Panel title="Presupuesto">
+        <div className="grid gap-4 sm:grid-cols-2">
+          {number("max_purchase_price", "Precio máximo del coche (€)", "15000")}
+          {number("max_total_cost", "Coste total máximo en España (€)", "20000")}
         </div>
-      </section>
+      </Panel>
 
-      <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
-        <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-neutral-500">Rentabilidad</h2>
-        <div className="grid gap-3 md:grid-cols-2">
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Margen min. absoluto (€)
-            <input
-              type="number"
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.min_profit ?? ""}
-              onChange={(e) => update("min_profit", numOrNull(e.target.value))}
-              placeholder="500"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Margen min. relativo (0-1)
-            <input
-              type="number"
-              step="0.01"
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.min_roi ?? ""}
-              onChange={(e) => update("min_roi", numOrNull(e.target.value))}
-              placeholder="0.10"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Score ganga min. (0-1)
-            <input
-              type="number"
-              step="0.01"
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.min_bargain_score ?? ""}
-              onChange={(e) => update("min_bargain_score", numOrNull(e.target.value))}
-              placeholder="0.15"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Riesgo max. (0-1)
-            <input
-              type="number"
-              step="0.01"
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.max_risk_score ?? ""}
-              onChange={(e) => update("max_risk_score", numOrNull(e.target.value))}
-              placeholder="0.7"
-            />
-          </label>
+      <Panel title="Rentabilidad">
+        <div className="grid gap-4 sm:grid-cols-2">
+          {number("min_profit", "Margen mínimo (€)", "500")}
+          {number("min_roi", "Rentabilidad mínima (%)", "10", true)}
+          {number("min_bargain_score", "Rebaja mínima sobre su valor (%)", "15", true)}
+          {number("max_risk_score", "Riesgo máximo (%)", "70", true)}
         </div>
-      </section>
+      </Panel>
 
-      <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
-        <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-neutral-500">Técnicos</h2>
-        <div className="grid gap-3 md:grid-cols-2">
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Marcas (separadas por coma, vacío = todas)
-            <input
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={brandsInput}
-              onChange={(e) => setBrandsInput(e.target.value)}
-              placeholder="BMW, Audi, Ford"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Combustible
-            <select
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.fuel ?? ""}
-              onChange={(e) => update("fuel", e.target.value || null)}
-            >
-              <option value="">Todos</option>
-              <option value="diesel">Diesel</option>
-              <option value="petrol">Gasolina</option>
-              <option value="electric">Eléctrico</option>
-              <option value="hybrid">Híbrido</option>
-              <option value="plug-in-hybrid">Híbrido enchufable</option>
-              <option value="lpg">GLP</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Cambio
-            <select
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.transmission ?? ""}
-              onChange={(e) => update("transmission", e.target.value || null)}
-            >
-              <option value="">Todos</option>
-              <option value="manual">Manual</option>
-              <option value="automatic">Automático</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Km max.
-            <input
-              type="number"
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.max_mileage ?? ""}
-              onChange={(e) => update("max_mileage", numOrNull(e.target.value) as number | null)}
-              placeholder="200000"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Año min.
-            <input
-              type="number"
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.year_min ?? ""}
-              onChange={(e) => update("year_min", numOrNull(e.target.value) as number | null)}
-              placeholder="2015"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-neutral-500">
-            Región
-            <select
-              className="rounded-lg border border-neutral-300 bg-white px-2.5 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-800"
-              value={prefs.region ?? ""}
-              onChange={(e) => update("region", e.target.value || null)}
-            >
-              <option value="">Todas</option>
-              <option value="ES">España</option>
-              <option value="EU">Europa</option>
-            </select>
-          </label>
+      <Panel title="Coche">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Marcas, separadas por comas">
+            <input className={controlClass} value={brandsInput} onChange={(e) => setBrandsInput(e.target.value)} placeholder="Por ejemplo, BMW, Audi" />
+          </Field>
+          {select("region", "País de origen", "Toda Europa", [{ value: "ES", label: "España" }, { value: "EU", label: "Resto de Europa" }])}
+          {select("fuel", "Combustible", "Todos", FUEL_OPTIONS)}
+          {select("transmission", "Cambio", "Todos", TRANSMISSION_OPTIONS)}
+          {number("max_mileage", "Kilómetros máximos", "200000")}
+          {number("year_min", "Año mínimo", "2015")}
         </div>
-      </section>
+      </Panel>
 
-      <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
-        <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-neutral-500">Canales</h2>
-        <div className="flex gap-4 text-sm">
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              className="h-4 w-4 accent-blue-600"
-              checked={prefs.notify_web}
-              onChange={(e) => update("notify_web", e.target.checked)}
-            />
-            Web (campanita)
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              className="h-4 w-4 accent-blue-600"
-              checked={prefs.notify_email}
-              onChange={(e) => update("notify_email", e.target.checked)}
-            />
-            Email
-          </label>
+      <Panel title="Dónde avisarte">
+        <div className="flex flex-wrap gap-x-8">
+          {channel("notify_web", "En la web, en la campana")}
+          {channel("notify_email", "Por email")}
         </div>
-        <p className="mt-2 text-xs text-neutral-500">
-          El envío por email requiere configurar SMTP en <code className="rounded bg-neutral-100 px-1 py-0.5 dark:bg-neutral-800">.env</code>{" "}
-          (<code className="rounded bg-neutral-100 px-1 py-0.5 dark:bg-neutral-800">SMTP_HOST</code>,{" "}
-          <code className="rounded bg-neutral-100 px-1 py-0.5 dark:bg-neutral-800">SMTP_USER</code>,{" "}
-          <code className="rounded bg-neutral-100 px-1 py-0.5 dark:bg-neutral-800">SMTP_PASSWORD</code>,{" "}
-          <code className="rounded bg-neutral-100 px-1 py-0.5 dark:bg-neutral-800">ALERT_EMAIL_TO</code>). Sin SMTP, las alertas llegan solo por la campanita web.
-        </p>
-      </section>
+        <p className="mt-2 text-sm text-muted">El email solo llega si el servidor de correo está configurado.</p>
+      </Panel>
 
-      <div className="flex flex-wrap gap-2">
-        <button
-          type="button"
-          onClick={onSave}
-          disabled={saving}
-          className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-        >
-          {saving ? "Guardando…" : "Guardar preferencias"}
-        </button>
-        <button
-          type="button"
-          onClick={onEvaluate}
-          disabled={evaluating}
-          className="rounded-lg border border-blue-600 px-4 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50 disabled:opacity-50 dark:text-blue-400 dark:hover:bg-blue-950"
-        >
-          {evaluating ? "Evaluando…" : "Evaluar gangas ahora"}
-        </button>
-        {savedAt && <span className="self-center text-xs text-neutral-500">Guardado a las {savedAt}</span>}
-      </div>
-
+      {error && <Notice tone="bad">{error}</Notice>}
+      {savedAt && <Notice tone="good">Preferencias guardadas a las {savedAt}.</Notice>}
       {lastResult && (
-        <div className="rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-800 dark:border-green-900 dark:bg-green-950 dark:text-green-200">
-          Evaluados {lastResult.checked} listings · {lastResult.matched} coinciden · {lastResult.notified} nuevas notificaciones · {lastResult.deduped} ya existentes
-        </div>
+        <Notice tone="good">
+          {lastResult.checked} coches revisados: {lastResult.matched} cumplen tus criterios y {lastResult.notified} son avisos nuevos.
+        </Notice>
       )}
-    </div>
+      <div className="flex flex-wrap gap-3">
+        <button type="button" onClick={onSave} disabled={saving} className={buttonPrimary}>{saving ? "Guardando…" : "Guardar preferencias"}</button>
+        <button type="button" onClick={onEvaluate} disabled={evaluating} className={buttonSecondary}>{evaluating ? "Buscando…" : "Buscar coincidencias ahora"}</button>
+      </div>
+    </Page>
   );
 }

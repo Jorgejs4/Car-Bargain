@@ -3,36 +3,35 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { fetchFavorites, fetchListingDetail, type ListingDetail } from "@/lib/api";
-import { ListingCard } from "@/components/ListingCard";
+import { ListingList } from "@/components/ListingResults";
+import { EmptyState, linkClass, Page, PageHeader } from "@/components/ui";
 
 export default function FavoritosPage() {
-  const [items, setItems] = useState<ListingDetail[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<ListingDetail[] | null>(null);
+  const [error, setError] = useState(false);
 
   useEffect(() => {
     fetchFavorites()
-      .then((favorites) => Promise.all(favorites.map((item) => fetchListingDetail(item.listing_id))))
-      .then(setItems)
-      .catch(() => setItems([]))
-      .finally(() => setLoading(false));
+      // Un anuncio que ya no exista no debe ocultar los demás.
+      .then((favorites) => Promise.allSettled(favorites.map((item) => fetchListingDetail(item.listing_id))))
+      .then((results) => setItems(results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []))))
+      .catch(() => setError(true));
   }, []);
 
   return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-8">
-      <div>
-        <h1 className="text-2xl font-bold">Ofertas favoritas</h1>
-        <p className="text-sm text-neutral-500">Tus anuncios guardados para revisarlos más tarde.</p>
-      </div>
-      {loading ? <p className="rounded-xl border p-8 text-center">Cargando favoritos…</p> : items.length === 0 ? (
-        <div className="rounded-xl border border-dashed p-8 text-center text-neutral-500">
-          <p>Aún no tienes ofertas favoritas.</p>
-          <Link href="/" className="mt-2 inline-block text-blue-600 hover:underline">Explorar anuncios</Link>
-        </div>
+    <Page>
+      <PageHeader title="Favoritos">Los coches que has guardado para revisarlos más tarde.</PageHeader>
+      {error ? (
+        <EmptyState title="No se pudieron cargar los favoritos">Recarga la página dentro de unos segundos.</EmptyState>
+      ) : !items ? (
+        <EmptyState title="Cargando favoritos…" />
+      ) : items.length === 0 ? (
+        <EmptyState title="Aún no tienes favoritos">
+          Pulsa la estrella de un coche para guardarlo aquí. <Link href="/" className={linkClass}>Ver oportunidades</Link>
+        </EmptyState>
       ) : (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {items.map((item) => <ListingCard key={item.id} listing={item} favorite />)}
-        </div>
+        <ListingList items={items} />
       )}
-    </div>
+    </Page>
   );
 }

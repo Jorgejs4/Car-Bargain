@@ -4,11 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { fetchNotifications, markNotificationRead, type NotificationItem } from "@/lib/api";
-
-function fmtPrice(p: unknown): string {
-  if (typeof p !== "number") return "—";
-  return `${p.toLocaleString("es-ES")}€`;
-}
+import { linkClass } from "@/components/ui";
+import { countryName, fmtMoney } from "@/lib/format";
 
 const REFRESH_MS = 15 * 60 * 1000;
 
@@ -58,61 +55,60 @@ export function NotificationBell() {
     setOpen(false);
   }
 
+  useEffect(() => {
+    if (!open) return;
+    const close = (event: KeyboardEvent) => { if (event.key === "Escape") setOpen(false); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [open]);
+
   return (
     <div className="relative">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="relative rounded-full p-2 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
-        aria-label="Notificaciones"
+        aria-expanded={open}
+        aria-label={unread ? `Avisos: ${unread} sin leer` : "Avisos"}
+        className="relative inline-flex size-10 items-center justify-center rounded-md text-muted transition-colors hover:bg-sunken hover:text-ink"
       >
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+        <svg viewBox="0 0 24 24" aria-hidden="true" className="size-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
           <path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
           <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0" />
         </svg>
         {unread > 0 && (
-          <span className="absolute right-0 top-0 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-bold text-white">
+          <span aria-hidden="true" className="absolute top-0 right-0 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold text-white">
             {unread > 9 ? "9+" : unread}
           </span>
         )}
       </button>
 
       {open && (
-        <div className="absolute right-0 z-20 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-neutral-200 bg-white shadow-xl dark:border-neutral-800 dark:bg-neutral-900">
-          <div className="flex items-center justify-between border-b border-neutral-100 px-4 py-2 dark:border-neutral-800">
-            <span className="text-sm font-semibold">Notificaciones</span>
-            <Link
-              href="/preferencias"
-              onClick={() => setOpen(false)}
-              className="text-xs text-blue-600 hover:underline dark:text-blue-400"
-            >
-              Preferencias
-            </Link>
+        <div className="fixed inset-x-4 z-20 mt-2 rounded-lg border border-line bg-surface shadow-xl sm:absolute sm:inset-x-auto sm:right-0 sm:w-96">
+          <div className="flex items-center justify-between border-b border-line px-4 py-3">
+            <span className="font-semibold">Avisos</span>
+            <Link href="/preferencias" onClick={() => setOpen(false)} className={`text-sm ${linkClass}`}>Configurar avisos</Link>
           </div>
-          {loading && items.length === 0 ? (
-            <div className="p-4 text-sm text-neutral-500">Cargando…</div>
-          ) : items.length === 0 ? (
-            <div className="p-4 text-sm text-neutral-500">No hay gangas nuevas.</div>
+          {items.length === 0 ? (
+            <p className="p-4 text-sm text-muted">{loading ? "Cargando…" : "No hay avisos nuevos."}</p>
           ) : (
-            <ul className="max-h-96 divide-y divide-neutral-100 overflow-auto dark:divide-neutral-800">
-              {items.map((n) => (
-                <li
-                  key={n.id}
-                  className="cursor-pointer p-3 hover:bg-neutral-50 dark:hover:bg-neutral-800"
-                  onClick={() => openItem(n)}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <span className="text-sm font-medium">{n.title}</span>
-                    <span className="shrink-0 text-xs text-green-600 dark:text-green-400">
-                      {fmtPrice((n.body as Record<string, unknown> | null)?.absolute_margin)}
-                    </span>
-                  </div>
-                  <div className="mt-1 text-xs text-neutral-500">
-                    {fmtPrice((n.body as Record<string, unknown> | null)?.price)} ·{" "}
-                    {(n.body as Record<string, unknown> | null)?.country as string}
-                  </div>
-                </li>
-              ))}
+            <ul className="max-h-96 divide-y divide-line overflow-auto">
+              {items.map((n) => {
+                const { price, absolute_margin: margin, country } = n.body ?? {};
+                return (
+                  <li key={n.id}>
+                    <button type="button" onClick={() => void openItem(n)} className="block w-full px-4 py-3 text-left text-sm hover:bg-sunken">
+                      <span className="block font-semibold">{n.title}</span>
+                      <span className="mt-0.5 flex justify-between gap-3 text-muted">
+                        <span>
+                          {typeof price === "number" ? fmtMoney(price) : "Sin precio"}
+                          {typeof country === "string" && ` en ${countryName(country)}`}
+                        </span>
+                        {typeof margin === "number" && margin > 0 && <span className="font-semibold text-save">{fmtMoney(margin)} de margen</span>}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </div>

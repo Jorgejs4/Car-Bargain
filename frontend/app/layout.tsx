@@ -1,24 +1,26 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Barlow, Barlow_Condensed } from "next/font/google";
 import Link from "next/link";
 import "./globals.css";
-import { NotificationBell } from "@/components/NotificationBell";
-import { AuthStatus } from "@/components/AuthStatus";
+import { SiteHeader } from "@/components/SiteHeader";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+// Barlow parte de las matrículas y las señales de carretera.
+const barlow = Barlow({
+  variable: "--font-barlow",
   subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const barlowCondensed = Barlow_Condensed({
+  variable: "--font-barlow-condensed",
   subsets: ["latin"],
+  weight: ["600"],
 });
 
 export const metadata: Metadata = {
-  title: "Car Bargains",
-  description: "Detección de chollos y riesgos en anuncios de coches de segunda mano",
+  title: { default: "CarBargains", template: "%s | CarBargains" },
+  description: "Coches de segunda mano en Europa por debajo de su valor de mercado y lo que cuesta importarlos",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
@@ -26,44 +28,21 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html
       lang="es"
       suppressHydrationWarning
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${barlow.variable} ${barlowCondensed.variable} h-full antialiased`}
     >
-      <body className="min-h-full flex flex-col">
-        <header className="border-b border-neutral-200 dark:border-neutral-800">
-          <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
-            <Link href="/" className="text-lg font-bold tracking-tight">
-              Car<span className="text-blue-600">Bargains</span>
-            </Link>
-<nav className="flex items-center gap-4 text-sm text-neutral-600 dark:text-neutral-400">
-              <Link href="/" className="hover:text-neutral-900 dark:hover:text-neutral-100">
-                Activos
-              </Link>
-              <Link href="/importar" className="hover:text-neutral-900 dark:hover:text-neutral-100">
-                Importar
-              </Link>
-              <Link href="/historico" className="hover:text-neutral-900 dark:hover:text-neutral-100">
-                Histórico
-              </Link>
-              <Link href="/health" className="hover:text-neutral-900 dark:hover:text-neutral-100">
-                Salud
-              </Link>
-              <Link href="/favoritos" className="hover:text-neutral-900 dark:hover:text-neutral-100">
-                Favoritos
-              </Link>
-              <Link href="/busquedas-guardadas" className="hover:text-neutral-900 dark:hover:text-neutral-100">
-                Búsquedas
-              </Link>
-              <AuthStatus />
-              <Link href="/worker" className="hover:text-neutral-900 dark:hover:text-neutral-100">
-                Worker
-              </Link>
-              <NotificationBell />
+      <body className="flex min-h-full flex-col">
+        <SiteHeader />
+        <main className="flex-1">{children}</main>
+        <footer className="mt-8 border-t border-line">
+          <div className="mx-auto flex max-w-7xl flex-wrap items-baseline justify-between gap-x-8 gap-y-3 px-4 py-6 text-sm text-muted sm:px-6">
+            <p className="max-w-[65ch]">
+              Los valores son estimaciones a partir de precios de anuncio, no de ventas cerradas.
+            </p>
+            <nav aria-label="Sistema" className="flex gap-5">
+              <Link href="/health" className="hover:text-ink">Estado del sistema</Link>
+              <Link href="/worker" className="hover:text-ink">Tareas automáticas</Link>
             </nav>
           </div>
-        </header>
-        <main className="flex-1">{children}</main>
-        <footer className="border-t border-neutral-200 py-4 text-center text-xs text-neutral-500 dark:border-neutral-800">
-          Car Bargains
         </footer>
       </body>
     </html>
