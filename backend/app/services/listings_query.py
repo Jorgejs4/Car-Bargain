@@ -74,7 +74,7 @@ def _build_conditions(
     if vehicle_id is not None:
         conditions.append(Listing.vehicle_id == vehicle_id)
     if brand:
-        conditions.append(Vehicle.brand == brand)
+        conditions.append(_same_brand(brand))
     if model:
         conditions.append(Vehicle.model.ilike(f"%{model}%"))
     if variant:
@@ -458,6 +458,11 @@ def vehicle_market(session: Session, vehicle_id: int) -> dict | None:
     }
 
 
+def _same_brand(brand: str):
+    """Cada fuente escribe la marca a su manera: «AUDI» y «Audi» son la misma."""
+    return func.lower(Vehicle.brand) == brand.lower()
+
+
 def list_brands(session: Session, *, q: str | None = None) -> list[str]:
     """Marcas distintas con al menos un listing ACTIVE y no histórico."""
     query = (
@@ -472,7 +477,12 @@ def list_brands(session: Session, *, q: str | None = None) -> list[str]:
     )
     if q:
         query = query.where(Vehicle.brand.ilike(f"%{q}%"))
-    return session.scalars(query).all()
+    # Una sola entrada por marca, prefiriendo la que no va toda en mayúsculas.
+    brands: dict[str, str] = {}
+    for brand in session.scalars(query):
+        if brands.get(brand.lower(), "").isupper() or brand.lower() not in brands:
+            brands[brand.lower()] = brand
+    return [brands[key] for key in sorted(brands)]
 
 
 def list_models(session: Session, *, brand: str) -> list[str]:
@@ -482,7 +492,7 @@ def list_models(session: Session, *, brand: str) -> list[str]:
             select(Vehicle.model)
             .join(Listing, Listing.vehicle_id == Vehicle.id)
             .where(
-                Vehicle.brand == brand,
+                _same_brand(brand),
                 Listing.status == ListingStatus.ACTIVE,
                 Listing.is_historical.is_(False),
                 Vehicle.model.is_not(None),
@@ -499,7 +509,7 @@ def list_variants(session: Session, *, brand: str, model: str) -> list[str]:
         select(Vehicle.variant)
         .join(Listing, Listing.vehicle_id == Vehicle.id)
         .where(
-            Vehicle.brand == brand,
+            _same_brand(brand),
             Vehicle.model == model,
             Listing.status == ListingStatus.ACTIVE,
             Listing.is_historical.is_(False),

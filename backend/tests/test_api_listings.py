@@ -242,3 +242,31 @@ def test_is_historical_filter_explicit(committed_session) -> None:
     only_live = client.get("/api/v1/listings", params={"is_historical": "false"}).json()
     assert only_live["total"] == 1
     assert only_live["items"][0]["is_historical"] is False
+
+
+def test_changing_status_requires_internal_key(committed_session) -> None:
+    _, listing = _seed_one(committed_session)
+    url = f"/api/v1/listings/{listing.id}/status"
+
+    assert client.patch(url, json={"status": "SOLD"}).status_code == 401
+    wrong = {"X-Internal-Key": "otra"}
+    assert client.patch(url, json={"status": "SOLD"}, headers=wrong).status_code == 401
+    committed_session.refresh(listing)
+    assert listing.status == ListingStatus.ACTIVE
+
+    valid = {"X-Internal-Key": "dev-internal-key-change-me"}
+    response = client.patch(url, json={"status": "SOLD"}, headers=valid)
+    assert response.status_code == 200
+    assert response.json()["status"] == "SOLD"
+
+
+def test_brand_filter_ignores_case(committed_session) -> None:
+    for i, brand in enumerate(["Audi", "AUDI", "BMW"]):
+        _seed_one(
+            committed_session,
+            vehicle_kwargs={"brand": brand, "model": "A3"},
+            listing_kwargs={"source_listing_id": f"C{i}"},
+        )
+    for brand in ("Audi", "AUDI", "audi"):
+        body = client.get("/api/v1/listings", params={"brand": brand}).json()
+        assert {item["source_listing_id"] for item in body["items"]} == {"C0", "C1"}

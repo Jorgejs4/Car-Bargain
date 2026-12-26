@@ -11,6 +11,7 @@ from decimal import Decimal
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
+from app.api.deps import require_internal_key
 from app.db.session import get_db
 from app.models import Listing, ListingEvent, ListingEventType, ListingStatus
 from app.schemas import ListingDetail, ListingListItem
@@ -21,7 +22,7 @@ router = APIRouter(prefix="/api/v1/listings", tags=["listings"])
 
 
 def listing_filters(
-    brand: str | None = Query(None, description="Marca exacta (ej. BMW)"),
+    brand: str | None = Query(None, description="Marca, sin distinguir mayúsculas (ej. BMW)"),
     model: str | None = Query(None, description="Modelo, coincidencia parcial (ej. 320d)"),
     variant: str | None = Query(None, description="Versión, coincidencia parcial"),
     country: str | None = Query(None, description="País (ISO 2, ej. DE)"),
@@ -142,13 +143,22 @@ def get_listing(listing_id: int, db: Session = Depends(get_db)) -> ListingDetail
     return ListingDetail.model_validate(detail)
 
 
-@router.patch("/{listing_id}/status", response_model=ListingDetail, summary="Cambiar manualmente el estado")
+@router.patch(
+    "/{listing_id}/status",
+    response_model=ListingDetail,
+    summary="Cambiar manualmente el estado (requiere clave interna)",
+    dependencies=[Depends(require_internal_key)],
+)
 def update_listing_status(
     listing_id: int,
     status: ListingStatus = Body(..., embed=True),
     db: Session = Depends(get_db),
 ) -> ListingDetail:
-    """Cambia el estado desde el detalle y registra el evento."""
+    """Cambia el estado y registra el evento.
+
+    Exige la clave interna y no una sesión: el registro es abierto, así que
+    cualquiera podría crear una cuenta y retirar anuncios.
+    """
     listing = db.get(Listing, listing_id)
     if listing is None:
         raise HTTPException(status_code=404, detail="Listing no encontrado")

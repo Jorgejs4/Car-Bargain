@@ -19,6 +19,7 @@ def make_vehicle(
     fuel="diesel",
     transmission="automatic",
     power_kw=135,
+    variant=None,
 ):
     vehicle = Vehicle(
         brand=brand,
@@ -27,6 +28,7 @@ def make_vehicle(
         fuel=fuel,
         transmission=transmission,
         power_kw=power_kw,
+        variant=variant,
     )
     db.add(vehicle)
     db.flush()

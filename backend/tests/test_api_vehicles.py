@@ -90,3 +90,16 @@ def test_vehicle_404(committed_session) -> None:
     assert client.get("/api/v1/vehicles/999999").status_code == 404
     assert client.get("/api/v1/vehicles/999999/history").status_code == 404
     assert client.get("/api/v1/vehicles/999999/market").status_code == 404
+
+
+def test_brands_differing_only_in_case_are_listed_once(committed_session) -> None:
+    cars = [("AUDI", "Q5", "Sport"), ("Audi", "A3", "Sportback"), ("BMW", "320d", "Touring")]
+    for i, (brand, model, variant) in enumerate(cars):
+        vehicle = helpers.make_vehicle(committed_session, brand=brand, model=model, variant=variant)
+        helpers.make_listing(committed_session, vehicle=vehicle, source_listing_id=f"B{i}")
+    committed_session.commit()
+
+    assert client.get("/api/v1/vehicles/brands").json() == ["Audi", "BMW"]
+    assert client.get("/api/v1/vehicles/models", params={"brand": "Audi"}).json() == ["A3", "Q5"]
+    variants = client.get("/api/v1/vehicles/variants", params={"brand": "Audi", "model": "Q5"})
+    assert variants.json() == ["Sport"]

@@ -17,7 +17,6 @@ import { FavoriteButton } from "@/components/FavoriteButton";
 import { ImageCarousel } from "@/components/ImageCarousel";
 import { Plate } from "@/components/Plate";
 import { PriceChart } from "@/components/PriceChart";
-import { StatusControl } from "@/components/StatusControl";
 import { buttonPrimary, DataList, DataRow, linkClass, Notice, Page, Panel, Tag } from "@/components/ui";
 import { ValueBar } from "@/components/ValueBar";
 import { conditionLabel, hasSellerProblem, sellerProblems } from "@/lib/condition";
@@ -84,7 +83,6 @@ export default async function ListingPage({ params }: Props) {
           </Panel>
           <Panel title="Seguimiento del anuncio">
             <Events events={listing.events} />
-            <div className="mt-5 border-t border-line pt-5"><StatusControl id={listing.id} initial={listing.status} /></div>
           </Panel>
         </div>
       </div>
