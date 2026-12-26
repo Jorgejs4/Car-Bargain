@@ -1,26 +1,117 @@
 @import "tailwindcss";
 
+/* Colores: azul y amarillo de la matrícula europea sobre grises de asfalto.
+   Los componentes usan estos nombres, nunca un color suelto. */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
-
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --canvas: #edf0f4;
+  --surface: #ffffff;
+  --sunken: #f4f6f9;
+  --ink: #15213b;
+  --muted: #56627a;
+  --line: #d4dae4;
+  --control-line: #7d889d;
+  --primary: #1b46b0;
+  --primary-hover: #14368a;
+  --link: #1b46b0;
+  --plate: #0a3a9e;
+  --star: #b87a00;
+  --save: #0a7048;
+  --save-soft: #e2f3ea;
+  --warn: #8a5300;
+  --warn-soft: #fff2d6;
+  --bad: #a8281f;
+  --bad-soft: #fce8e6;
+  --chart-price: #2c5bd0;
+  --chart-cost: #c98500;
+  --chart-margin: #0a8a57;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+    --canvas: #0e1626;
+    --surface: #172136;
+    --sunken: #1e2a42;
+    --ink: #e9eef7;
+    --muted: #a0adc4;
+    --line: #2c3a56;
+    --control-line: #66758f;
+    --primary: #3565db;
+    --primary-hover: #2a55c0;
+    --link: #93b4ff;
+    --plate: #1c4fc0;
+    --star: #ffc83d;
+    --save: #6fd6a5;
+    --save-soft: #123527;
+    --warn: #f2c267;
+    --warn-soft: #3a2c10;
+    --bad: #ff9c92;
+    --bad-soft: #43201f;
+    --chart-price: #5b8af5;
+    --chart-cost: #c08a1e;
+    --chart-margin: #22a06b;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-sunken: var(--sunken);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-line: var(--line);
+  --color-control-line: var(--control-line);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-link: var(--link);
+  --color-plate: var(--plate);
+  --color-star: var(--star);
+  --color-save: var(--save);
+  --color-save-soft: var(--save-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-chart-price: var(--chart-price);
+  --color-chart-cost: var(--chart-cost);
+  --color-chart-margin: var(--chart-margin);
+  --font-sans: var(--font-barlow), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-barlow-condensed), var(--font-barlow), ui-sans-serif, sans-serif;
+}
+
+@layer base {
+  html {
+    color-scheme: light dark;
+  }
+
+  body {
+    background: var(--canvas);
+    color: var(--ink);
+    font-family: var(--font-sans);
+  }
+
+  h1,
+  h2,
+  h3 {
+    text-wrap: balance;
+  }
+
+  button:not(:disabled),
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--link);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
 }

@@ -3,51 +3,64 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { deleteSavedSearch, fetchSavedSearches, type SavedSearchItem } from "@/lib/api";
+import { buttonDanger, buttonPrimary, EmptyState, linkClass, Notice, Page, PageHeader } from "@/components/ui";
+import { fmtDateTime } from "@/lib/format";
 
 function searchHref(filters: SavedSearchItem["filters"]): string {
   const query = new URLSearchParams();
-  Object.entries(filters).forEach(([key, value]) => {
+  for (const [key, value] of Object.entries(filters)) {
+    // Las búsquedas antiguas guardaban el estado; la portada ya solo enseña activos.
+    if (key === "status" || key === "only_bargains") continue;
     if (value !== "" && value !== false && value != null) query.set(key, String(value));
-  });
-  return query.toString() ? `/?${query.toString()}` : "/";
+  }
+  if (filters.only_bargains === false) query.set("gangas", "no");
+  return query.size ? `/?${query}` : "/";
 }
 
 export default function SavedSearchesPage() {
-  const [searches, setSearches] = useState<SavedSearchItem[]>([]);
+  const [searches, setSearches] = useState<SavedSearchItem[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  function reload() {
-    fetchSavedSearches().then(setSearches).catch(() => setSearches([]));
-  }
-
-  useEffect(reload, []);
+  useEffect(() => {
+    fetchSavedSearches().then(setSearches).catch(() => setError("No se pudieron cargar las búsquedas. Recarga la página dentro de unos segundos."));
+  }, []);
 
   async function remove(id: number) {
-    await deleteSavedSearch(id);
-    setSearches((current) => current.filter((item) => item.id !== id));
+    setError(null);
+    try {
+      await deleteSavedSearch(id);
+      setSearches((current) => current?.filter((item) => item.id !== id) ?? null);
+    } catch {
+      setError("No se pudo eliminar la búsqueda. Inténtalo de nuevo.");
+    }
   }
 
   return (
-    <div className="mx-auto max-w-3xl space-y-6 px-4 py-8">
-      <div>
-        <h1 className="text-2xl font-bold">Búsquedas guardadas</h1>
-        <p className="text-sm text-neutral-500">Accede rápidamente a tus filtros habituales.</p>
-      </div>
-      {searches.length === 0 ? <p className="rounded-xl border border-dashed p-8 text-center text-neutral-500">No tienes búsquedas guardadas.</p> : (
-        <div className="space-y-3">
+    <Page width="narrow">
+      <PageHeader title="Búsquedas guardadas">Abre tus filtros habituales sin volver a escribirlos.</PageHeader>
+      {error && <Notice tone="bad">{error}</Notice>}
+      {!searches ? (
+        !error && <EmptyState title="Cargando búsquedas…" />
+      ) : searches.length === 0 ? (
+        <EmptyState title="Aún no tienes búsquedas guardadas">
+          Elige unos filtros en <Link href="/" className={linkClass}>Oportunidades</Link> y ponles nombre en «Guardar esta búsqueda».
+        </EmptyState>
+      ) : (
+        <ul className="divide-y divide-line rounded-lg bg-surface px-5">
           {searches.map((search) => (
-            <div key={search.id} className="flex items-center justify-between gap-4 rounded-xl border p-4 dark:border-neutral-800">
-              <div>
-                <h2 className="font-semibold">{search.name}</h2>
-                <p className="text-xs text-neutral-500">Actualizada {new Date(search.updated_at).toLocaleString("es-ES")}</p>
+            <li key={search.id} className="flex flex-wrap items-center justify-between gap-4 py-4">
+              <div className="min-w-0">
+                <h2 className="font-semibold wrap-break-word">{search.name}</h2>
+                <p className="text-sm text-muted">Guardada el {fmtDateTime(search.updated_at)}</p>
               </div>
               <div className="flex gap-2">
-                <Link href={searchHref(search.filters)} className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700">Abrir</Link>
-                <button type="button" onClick={() => remove(search.id)} className="rounded-lg border border-red-300 px-3 py-1.5 text-sm text-red-700 hover:bg-red-50 dark:border-red-800 dark:text-red-300">Eliminar</button>
+                <Link href={searchHref(search.filters)} className={buttonPrimary}>Abrir</Link>
+                <button type="button" onClick={() => remove(search.id)} className={buttonDanger}>Eliminar</button>
               </div>
-            </div>
+            </li>
           ))}
-        </div>
+        </ul>
       )}
-    </div>
+    </Page>
   );
 }

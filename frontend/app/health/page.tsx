@@ -1,58 +1,34 @@
+import type { Metadata } from "next";
 import { fetchHealth } from "@/lib/api";
+import { DataList, DataRow, Notice, Page, PageHeader, Panel, Tag } from "@/components/ui";
 
+export const metadata: Metadata = { title: "Estado del sistema" };
 export const dynamic = "force-dynamic";
 
 export default async function HealthPage() {
-  let health: { database: string; redis: string } | null = null;
-  let error: string | null = null;
-  try {
-    health = await fetchHealth();
-  } catch (e) {
-    error = e instanceof Error ? e.message : String(e);
-  }
-
+  const health = await fetchHealth().catch(() => null);
   const ok = health?.database === "ok" && health?.redis === "ok";
 
   return (
-    <div className="mx-auto max-w-2xl px-4 py-8">
-      <h1 className="mb-4 text-2xl font-bold">Salud del sistema</h1>
-      {error ? (
-        <div className="rounded-xl border border-red-300 bg-red-50 p-4 text-sm text-red-800 dark:border-red-800 dark:bg-red-950 dark:text-red-300">
-          No se pudo conectar con el backend: {error}
-        </div>
+    <Page width="narrow">
+      <PageHeader title="Estado del sistema">Comprobación en directo de los servicios que usa la web.</PageHeader>
+      {!health ? (
+        <Notice tone="bad">La API no responde. Vuelve a intentarlo dentro de unos minutos.</Notice>
       ) : (
-        <div className="space-y-3">
-          <div className="flex items-center justify-between rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
-            <span className="font-medium">Base de datos (PostgreSQL)</span>
-            <Status value={health?.database} />
-          </div>
-          <div className="flex items-center justify-between rounded-xl border border-neutral-200 p-4 dark:border-neutral-800">
-            <span className="font-medium">Redis</span>
-            <Status value={health?.redis} />
-          </div>
-          {ok && (
-            <p className="rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-sm text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
-              Todo operativo.
-            </p>
-          )}
-        </div>
+        <>
+          <Notice tone={ok ? "good" : "bad"}>{ok ? "Todo funciona." : "Algún servicio no responde."}</Notice>
+          <Panel>
+            <DataList>
+              <DataRow label="Base de datos"><ServiceStatus value={health.database} /></DataRow>
+              <DataRow label="Cola de tareas (Redis)"><ServiceStatus value={health.redis} /></DataRow>
+            </DataList>
+          </Panel>
+        </>
       )}
-    </div>
+    </Page>
   );
 }
 
-function Status({ value }: { value: string | undefined }) {
-  const ok = value === "ok";
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${
-        ok
-          ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300"
-          : "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300"
-      }`}
-    >
-      <span className={`h-1.5 w-1.5 rounded-full ${ok ? "bg-emerald-500" : "bg-red-500"}`} />
-      {value ?? "?"}
-    </span>
-  );
+function ServiceStatus({ value }: { value: string }) {
+  return value === "ok" ? <Tag tone="good">Funciona</Tag> : <Tag tone="bad">Falla: {value}</Tag>;
 }

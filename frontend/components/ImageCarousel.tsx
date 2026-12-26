@@ -1,58 +1,89 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { CarImage } from "@/components/CarImage";
+
+const ARROW =
+  "absolute top-1/2 flex size-11 -translate-y-1/2 items-center justify-center rounded-md bg-black/65 text-white transition-colors hover:bg-black/85";
+
+function Arrow({ direction, onClick }: { direction: "prev" | "next"; onClick: () => void }) {
+  const prev = direction === "prev";
+  return (
+    <button type="button" aria-label={prev ? "Foto anterior" : "Foto siguiente"} onClick={onClick} className={`${ARROW} ${prev ? "left-3" : "right-3"}`}>
+      <svg viewBox="0 0 24 24" aria-hidden="true" className="size-6" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+        <path d={prev ? "m15 5-7 7 7 7" : "m9 5 7 7-7 7"} />
+      </svg>
+    </button>
+  );
+}
 
 export function ImageCarousel({ images, alt }: { images: string[]; alt: string }) {
   const [index, setIndex] = useState(0);
-  const [expanded, setExpanded] = useState(false);
-  const move = (delta: number) => setIndex((index + delta + images.length) % images.length);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const count = images.length;
+  const move = useCallback((delta: number) => setIndex((current) => (current + delta + count) % count), [count]);
 
   useEffect(() => {
-    if (!expanded) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setExpanded(false);
-      if (event.key === "ArrowLeft") setIndex((current) => (current - 1 + images.length) % images.length);
-      if (event.key === "ArrowRight") setIndex((current) => (current + 1) % images.length);
+      if (!dialog.current?.open) return;
+      if (event.key === "ArrowLeft") move(-1);
+      if (event.key === "ArrowRight") move(1);
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [expanded, images.length]);
+  }, [move]);
 
-  if (!images.length) return null;
-  const current = images[index];
+  if (!count) return <CarImage src={undefined} alt={alt} className="aspect-[4/3] w-full rounded-lg" />;
+  const label = `${alt}, foto ${index + 1} de ${count}`;
 
   return (
-    <>
-      <div className="relative overflow-hidden rounded-xl bg-black">
-        <button
-          type="button"
-          onClick={() => setExpanded(true)}
-          className="block w-full cursor-zoom-in"
-          title="Ampliar imagen"
-          aria-label={`Ampliar imagen ${index + 1}`}
-        >
-          <img src={current} alt={`${alt} · imagen ${index + 1}`} className="h-[28rem] w-full object-contain" />
+    <div className="min-w-0 space-y-2">
+      <div className="relative overflow-hidden rounded-lg bg-surface">
+        <button type="button" onClick={() => dialog.current?.showModal()} aria-label={`Ampliar ${label}`} className="block w-full cursor-zoom-in">
+          <CarImage key={images[index]} src={images[index]} alt={label} className="aspect-[4/3] w-full" />
         </button>
-        <button type="button" aria-label="Imagen anterior" onClick={() => move(-1)} className="absolute left-3 top-1/2 rounded-full bg-black/70 px-3 py-2 text-xl text-white">‹</button>
-        <button type="button" aria-label="Imagen siguiente" onClick={() => move(1)} className="absolute right-3 top-1/2 rounded-full bg-black/70 px-3 py-2 text-xl text-white">›</button>
-        <div className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-xs text-white">{index + 1} / {images.length} · clicar para ampliar</div>
+        {count > 1 && (
+          <>
+            <Arrow direction="prev" onClick={() => move(-1)} />
+            <Arrow direction="next" onClick={() => move(1)} />
+            <span className="pointer-events-none absolute right-3 bottom-3 rounded-sm bg-black/65 px-2 py-0.5 text-sm font-medium text-white tabular-nums">
+              {index + 1} / {count}
+            </span>
+          </>
+        )}
       </div>
 
-      {expanded && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Imagen ampliada ${index + 1} de ${images.length}`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 p-4"
-          onClick={(event) => { if (event.target === event.currentTarget) setExpanded(false); }}
-        >
-          <button type="button" aria-label="Cerrar imagen" onClick={() => setExpanded(false)} className="absolute right-4 top-4 z-10 rounded-full bg-white/15 px-4 py-2 text-2xl text-white hover:bg-white/25">×</button>
-          <button type="button" aria-label="Imagen anterior" onClick={() => move(-1)} className="absolute left-3 top-1/2 z-10 rounded-full bg-white/15 px-4 py-3 text-3xl text-white hover:bg-white/25 md:left-8">‹</button>
-          <img src={current} alt={`${alt} · imagen ampliada ${index + 1}`} className="max-h-[92vh] max-w-[92vw] object-contain" />
-          <button type="button" aria-label="Imagen siguiente" onClick={() => move(1)} className="absolute right-3 top-1/2 z-10 rounded-full bg-white/15 px-4 py-3 text-3xl text-white hover:bg-white/25 md:right-8">›</button>
-          <div className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full bg-black/70 px-3 py-1 text-sm text-white">{index + 1} / {images.length}</div>
-        </div>
+      {count > 1 && (
+        <ul className="flex gap-2 overflow-x-auto p-1">
+          {images.map((image, i) => (
+            <li key={image} className="shrink-0">
+              <button
+                type="button"
+                aria-label={`Ver foto ${i + 1}`}
+                aria-current={i === index}
+                onClick={() => setIndex(i)}
+                className={`block overflow-hidden rounded-sm ${i === index ? "ring-2 ring-link" : "opacity-75 hover:opacity-100"}`}
+              >
+                <CarImage src={image} alt="" className="h-14 w-20" />
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
-    </>
+
+      <dialog
+        ref={dialog}
+        aria-label={label}
+        onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}
+        className="m-0 h-dvh max-h-none w-screen max-w-none bg-black/90 text-white open:flex open:items-center open:justify-center"
+      >
+        {/* eslint-disable-next-line @next/next/no-img-element -- foto de terceros a tamaño original */}
+        <img src={images[index]} alt={label} loading="lazy" className="max-h-[92vh] max-w-[92vw] object-contain" />
+        {count > 1 && <><Arrow direction="prev" onClick={() => move(-1)} /><Arrow direction="next" onClick={() => move(1)} /></>}
+        <button type="button" onClick={() => dialog.current?.close()} className="absolute top-4 right-4 min-h-11 rounded-md bg-black/65 px-4 font-semibold hover:bg-black/85">
+          Cerrar
+        </button>
+      </dialog>
+    </div>
   );
 }

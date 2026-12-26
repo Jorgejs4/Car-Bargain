@@ -1,502 +1,449 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { fetchListingDetail, type ListingDetail, type MarketValue, type MarketWarning } from "@/lib/api";
-import { DamageBadge, ReviewBadge, StatusBadge } from "@/components/Badge";
-import { PriceChart } from "@/components/PriceChart";
-import { ImageCarousel } from "@/components/ImageCarousel";
-import { StatusControl } from "@/components/StatusControl";
+import { cache } from "react";
+import {
+  fetchListingDetail,
+  type ListingDetail,
+  type ListingEventRead,
+  type ListingSnapshotRead,
+  type ListingStatus,
+  type MarketValue,
+  type MarketWarning,
+} from "@/lib/api";
+import { StatusBadge } from "@/components/Badge";
+import { ExpandableText } from "@/components/ExpandableText";
 import { FavoriteButton } from "@/components/FavoriteButton";
+import { ImageCarousel } from "@/components/ImageCarousel";
+import { Plate } from "@/components/Plate";
+import { PriceChart } from "@/components/PriceChart";
+import { StatusControl } from "@/components/StatusControl";
+import { buttonPrimary, DataList, DataRow, linkClass, Notice, Page, Panel, Tag } from "@/components/ui";
+import { ValueBar } from "@/components/ValueBar";
 import { conditionLabel, hasSellerProblem, sellerProblems } from "@/lib/condition";
+import {
+  carName,
+  countryName,
+  fmtDateTime,
+  fmtKm,
+  fmtMoney,
+  fmtPercent,
+  problemLabel,
+  sellerLabel,
+  sourceLabel,
+  STATUS_LABELS,
+  versionLabel,
+} from "@/lib/format";
+import { VehicleSpecs } from "@/components/VehicleSpecs";
 
-function fmtMoney(v: number | null, currency: string | null): string {
-  if (v == null) return "—";
-  const symbol = currency === "EUR" ? "€" : currency ?? "";
-  return `${v.toLocaleString("es-ES", { maximumFractionDigits: 0 })} ${symbol}`;
+export const dynamic = "force-dynamic";
+
+// `generateMetadata` y la página comparten una sola petición.
+const loadListing = cache(async (id: string): Promise<ListingDetail> => {
+  if (!/^\d+$/.test(id)) notFound();
+  try {
+    return await fetchListingDetail(Number(id));
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("API 404")) notFound();
+    throw error;
+  }
+});
+
+type Props = { params: Promise<{ id: string }> };
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
+  const listing = await loadListing((await params).id);
+  return { title: `${carName(listing)}, ${fmtMoney(listing.price, listing.currency)}` };
 }
 
-function fmtKm(v: number | null): string {
-  return v == null ? "—" : `${v.toLocaleString("es-ES")} km`;
-}
-
-function fmtDate(iso: string): string {
-  return new Date(iso).toLocaleString("es-ES", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  });
-}
-
-const EVENT_LABELS: Record<string, string> = {
-  LISTED: "Publicado",
-  PRICE_CHANGED: "Cambio de precio",
-  DESCRIPTION_CHANGED: "Cambio de descripción",
-  MILEAGE_CHANGED: "Cambio de kilometraje",
-  STATUS_CHANGED: "Cambio de estado",
-  REMOVED: "Eliminado",
-  REAPPEARED: "Reaparecido",
-};
-
-function SignalRow({ label, value }: { label: string; value: React.ReactNode }) {
+export default async function ListingPage({ params }: Props) {
+  const listing = await loadListing((await params).id);
   return (
-    <div className="flex justify-between gap-4 border-b border-neutral-100 py-1.5 text-sm last:border-0 dark:border-neutral-800">
-      <span className="text-neutral-500">{label}</span>
-      <span className="font-medium">{value}</span>
-    </div>
+    <Page>
+      <p><Link href="/" className={linkClass}>Volver a oportunidades</Link></p>
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(20rem,2fr)]">
+        <ImageCarousel images={listing.image_urls ?? []} alt={carName(listing)} />
+        <Summary listing={listing} />
+      </div>
+      {!listing.is_historical && <MarketSections listing={listing} />}
+      <div className="grid items-start gap-6 lg:grid-cols-2">
+        <div className="space-y-6">
+          <ConditionPanel listing={listing} />
+          <PriceHistory snapshots={listing.snapshots} />
+        </div>
+        <div className="space-y-6">
+          <Panel title="Datos del coche">
+            {listing.vehicle ? (
+              <>
+                <VehicleSpecs vehicle={listing.vehicle} mileage={listing.mileage} />
+                <Link href={`/vehicles/${listing.vehicle.id}`} className={`mt-4 inline-block text-sm ${linkClass}`}>Ver otros anuncios de este vehículo</Link>
+              </>
+            ) : (
+              <p className="text-sm text-muted">Sin datos del vehículo.</p>
+            )}
+          </Panel>
+          <Panel title="Seguimiento del anuncio">
+            <Events events={listing.events} />
+            <div className="mt-5 border-t border-line pt-5"><StatusControl id={listing.id} initial={listing.status} /></div>
+          </Panel>
+        </div>
+      </div>
+      <SellerText snapshots={listing.snapshots} />
+    </Page>
   );
 }
 
-function Section({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
+function Summary({ listing }: { listing: ListingDetail }) {
+  const { price, predicted_price: value, absolute_margin: margin } = listing;
+  const version = versionLabel(listing);
+  const importMargin = listing.cross_border_margin;
   return (
-    <section className="rounded-xl border border-neutral-200 bg-white p-5 dark:border-neutral-800 dark:bg-neutral-900">
-      <h2 className="mb-3 text-sm font-bold uppercase tracking-wide text-neutral-500">
-        {title}
-      </h2>
-      {children}
+    <section aria-label="Resumen" className="space-y-5 rounded-lg bg-surface p-5 sm:p-6">
+      <div className="flex items-start gap-3">
+        {listing.country && <Plate country={listing.country} />}
+        <div className="min-w-0 flex-1">
+          <h1 className="font-display text-4xl leading-none font-semibold">{carName(listing)}</h1>
+          {version && <p className="mt-1.5 text-muted">{version}</p>}
+        </div>
+        <FavoriteButton listingId={listing.id} />
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        {listing.is_historical ? <Tag>Archivo histórico</Tag> : <StatusBadge status={listing.status} />}
+        {listing.needs_review && <Tag tone="warn">Pendiente de revisar</Tag>}
+      </div>
+      {listing.status !== "ACTIVE" && listing.archive_reason && <Notice tone="warn">{listing.archive_reason}. Puede que ya no esté a la venta.</Notice>}
+
+      <div className="space-y-3">
+        <p className="font-display text-5xl leading-none font-semibold">{fmtMoney(price, listing.currency)}</p>
+        {price == null || value == null || margin == null ? (
+          <p className="text-sm text-muted">Sin valoración: faltan coches comparables.</p>
+        ) : margin > 0 ? (
+          <>
+            <p className="font-semibold text-save">{fmtMoney(margin)} por debajo de su valor ({fmtPercent(margin / value)})</p>
+            <ValueBar parts={[{ label: "Precio", value: price, kind: "price" }, { label: "Margen", value: margin, kind: "margin" }]} />
+            <p className="text-sm text-muted">Valor estimado: {fmtMoney(value)}</p>
+          </>
+        ) : (
+          <p className="text-sm text-muted">{margin === 0 ? "En su valor estimado" : `${fmtMoney(-margin)} por encima de su valor estimado`} ({fmtMoney(value)})</p>
+        )}
+      </div>
+
+      <DataList>
+        <DataRow label="Año">{listing.year ?? "Sin dato"}</DataRow>
+        <DataRow label="Kilómetros">{fmtKm(listing.mileage)}</DataRow>
+        <DataRow label="Vendedor">{listing.seller_type ? sellerLabel(listing.seller_type) : "Sin dato"}</DataRow>
+        <DataRow label="Publicado en">
+          {sourceLabel(listing.source)}{listing.country && `, ${countryName(listing.country)}`}
+        </DataRow>
+        {listing.total_cost_es != null && listing.country !== "ES" && (
+          <>
+            <DataRow label="Coste total en España">{fmtMoney(listing.total_cost_es)}</DataRow>
+            {importMargin != null && <DataRow label="Margen al importar a España"><Margin value={importMargin} /></DataRow>}
+          </>
+        )}
+      </DataList>
+
+      {listing.url && (
+        <a href={listing.url} target="_blank" rel="noopener noreferrer" className={`${buttonPrimary} w-full`}>
+          Ver anuncio en {sourceLabel(listing.source)}
+        </a>
+      )}
     </section>
   );
 }
 
-const countryNames = new Intl.DisplayNames("es", { type: "region" });
-
-function fmtMargin(v: number): React.ReactNode {
-  return (
-    <span className={v > 0 ? "text-green-600 dark:text-green-400" : "text-red-500 dark:text-red-400"}>
-      {v > 0 ? "+" : ""}{fmtMoney(v, "EUR")}
-    </span>
-  );
+function Margin({ value }: { value: number }) {
+  return <span className={value > 0 ? "text-save" : "text-bad"}>{value > 0 ? "+" : value < 0 ? "−" : ""}{fmtMoney(Math.abs(value))}</span>;
 }
 
 const MARKET_WARNINGS: Record<MarketWarning, string> = {
   suspicious_price:
     "El precio es muy inferior al de mercado. Suele deberse a un dato erróneo o a un problema no contado: compruébalo antes de tratarlo como oportunidad.",
-  auction:
-    "Es una subasta: el precio es la puja actual, no lo que costará el coche.",
+  auction: "Es una subasta: el precio es la puja actual, no lo que costará el coche.",
   new_vehicle_vat:
     "Con 6.000 km o menos puede contar como vehículo nuevo y pagar el IVA en destino. Los costes no lo incluyen.",
   unknown_co2:
     "Se desconoce el CO₂, así que el impuesto español se calcula con el tipo máximo. El coste real puede ser menor.",
 };
 
-function MarketValueRow({ label, market }: { label: string; market: MarketValue }) {
-  return (
-    <SignalRow
-      label={`${label} · ${market.comparables} comparables`}
-      value={`${fmtMoney(market.value, "EUR")}${market.confidence === "medium" ? " (orientativo)" : ""}`}
-    />
-  );
-}
-
 function MarketSections({ listing }: { listing: ListingDetail }) {
   const analysis = listing.market_analysis;
   if (analysis?.excluded === "problem") {
     return (
-      <Section title="Valor por país">
-        <p className="text-sm text-amber-700 dark:text-amber-300">
-          El vendedor declara una avería o un problema grave. El coche no se valora ni se usa como comparable.
-        </p>
-      </Section>
+      <Panel title="Valor por país">
+        <Notice tone="warn">El vendedor declara una avería o un problema grave. El coche no se valora ni se usa como comparable.</Notice>
+      </Panel>
     );
   }
   if (!analysis || (!analysis.europe && analysis.cheapest.length === 0)) {
     return (
-      <Section title="Valor por país">
-        <p className="text-sm text-amber-700 dark:text-amber-300">
+      <Panel title="Valor por país">
+        <p className="text-sm text-muted">
           {analysis
             ? "No hay al menos 3 coches comparables en ningún país, así que no se estima un valor."
-            : "Valoración pendiente."}
+            : "Valoración pendiente: se calcula después de cada ronda de búsqueda."}
         </p>
-      </Section>
+      </Panel>
     );
   }
 
+  const values = [...analysis.cheapest.map((c) => analysis.markets[c].value), analysis.europe?.value ?? 0];
+  const highest = Math.max(...values);
+  const breakdown = listing.import_breakdown;
+
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
-      <Section title="Valor por país">
-        <div className="space-y-0.5">
-          {analysis.europe && <MarketValueRow label="Modelo europeo" market={analysis.europe} />}
+    <div className="grid items-start gap-6 lg:grid-cols-2">
+      <Panel title="Valor por país">
+        <ul className="space-y-4">
           {analysis.cheapest.map((country) => (
-            <MarketValueRow
-              key={country}
-              label={countryNames.of(country) ?? country}
-              market={analysis.markets[country]}
-            />
+            <MarketBar key={country} country={country} market={analysis.markets[country]} highest={highest} />
           ))}
-          {analysis.repair.cost > 0 && (
-            <SignalRow
-              label={`Reparación estimada (${analysis.repair.damages.join(", ")})`}
-              value={`−${fmtMoney(analysis.repair.cost, "EUR")}`}
-            />
-          )}
-        </div>
-        <p className="mt-3 text-xs text-neutral-500">
-          Países de más barato a más caro. Precios de anuncio ajustados al año, los km y la potencia de este coche, no precios de venta cerrada.
+          {analysis.europe && <MarketBar market={analysis.europe} highest={highest} />}
+        </ul>
+        {analysis.repair.cost > 0 && (
+          <p className="mt-4 text-sm">Reparación estimada ({analysis.repair.damages.join(", ")}): <span className="font-semibold">{fmtMoney(analysis.repair.cost)}</span></p>
+        )}
+        <p className="mt-5 text-sm text-muted">
+          De más barato a más caro. Son precios de anuncio ajustados al año, los kilómetros y la potencia de este coche, no precios de venta cerrada.
         </p>
-      </Section>
+      </Panel>
 
-      <Section title="Importar a cada país">
+      <Panel title="Margen al importar">
         {analysis.destinations.length > 0 ? (
-          <div className="space-y-4">
+          <ul className="divide-y divide-line">
             {analysis.destinations.map((d) => (
-              <div key={d.country} className="space-y-0.5">
-                <h3 className="font-semibold">{countryNames.of(d.country) ?? d.country}</h3>
-                <SignalRow label="Venta estimada" value={fmtMoney(d.sale_value, "EUR")} />
-                {d.margin != null ? (
-                  <>
-                    <SignalRow label="Compra + importación" value={fmtMoney(d.total_cost, "EUR")} />
-                    <SignalRow label="Margen estimado" value={fmtMargin(d.margin)} />
-                  </>
-                ) : (
-                  <SignalRow label="Margen" value="Sin calcular: faltan los impuestos del país" />
-                )}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-sm text-neutral-500">
-            No hay comparables suficientes en otros países.
-          </p>
-        )}
-        {analysis.warnings.map((warning) => (
-          <p key={warning} className="mt-3 text-sm text-amber-700 dark:text-amber-300">
-            {MARKET_WARNINGS[warning]}
-          </p>
-        ))}
-      </Section>
-    </div>
-  );
-}
-
-export const dynamic = "force-dynamic";
-
-export default async function ListingPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  const { id } = await params;
-  let listing;
-  try {
-    listing = await fetchListingDetail(Number(id));
-  } catch (e) {
-    if (e instanceof Error && e.message.includes("404")) notFound();
-    throw e;
-  }
-  if (!listing) notFound();
-
-  const vehicle = listing.vehicle;
-  const hasDamage =
-    (listing.photo_signals?.has_visible_damage as boolean | undefined) ?? false;
-  const damageTypes = (listing.photo_signals?.damage_types as string[] | undefined) ?? [];
-  const cvProb = listing.photo_signals?.photo_damage_prob as number | undefined;
-  const analyzedImages = listing.photo_signals?.analyzed_images as number | undefined;
-  const signals = listing.text_signals ?? listing.condition_signals;
-  const accFree = signals?.accident_free as boolean | null | undefined;
-  const accConf = signals?.confidence as number | undefined;
-  const keywords = (signals?.keywords_found as string[] | undefined) ?? [];
-  const textProblem = hasSellerProblem(listing);
-  const textProblems = sellerProblems(listing);
-  const interiorImages = (listing.photo_signals?.interior_images as number | undefined) ?? 0;
-  const interiorDamage = (listing.photo_signals?.interior_damage_types as string[] | undefined) ?? [];
-  const title = `${[vehicle?.brand, vehicle?.model].filter(Boolean).join(" ") || "Vehículo"} · ${conditionLabel(listing)} · ${fmtMoney(listing.price, listing.currency)}`;
-
-  return (
-    <div className="mx-auto max-w-6xl space-y-6 px-4 py-8">
-      <Link href="/" className="text-sm text-blue-600 hover:underline dark:text-blue-400">
-        ← Volver a anuncios
-      </Link>
-
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-           <h1 className="text-2xl font-bold">
-             {title}
-           </h1>
-          <p className="text-sm text-neutral-500 dark:text-neutral-400">
-            {listing.brand && listing.model ? `${listing.brand} ${listing.model}` : "Vehículo"}
-            {vehicle?.year ? ` · ${vehicle.year}` : ""}
-            {listing.country ? ` · ${listing.country}` : ""} · {listing.source}
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <FavoriteButton listingId={listing.id} />
-          <StatusControl id={listing.id} initial={listing.status} />
-          <StatusBadge status={listing.status} />
-          {hasDamage && <DamageBadge />}
-          {listing.needs_review && <ReviewBadge />}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-4 rounded-xl border border-neutral-200 bg-white p-5 md:grid-cols-4 dark:border-neutral-800 dark:bg-neutral-900">
-        <div>
-          <p className="text-xs text-neutral-500">Precio actual</p>
-          <p className="text-2xl font-bold text-blue-600 dark:text-blue-400">
-            {fmtMoney(listing.price, listing.currency)}
-          </p>
-        </div>
-        <div>
-          <p className="text-xs text-neutral-500">Margen absoluto</p>
-          <p className={`text-2xl font-bold ${listing.absolute_margin != null && listing.absolute_margin > 0 ? "text-green-600 dark:text-green-400" : "text-red-500 dark:text-red-400"}`}>
-            {listing.absolute_margin != null ? `${listing.absolute_margin > 0 ? "+" : ""}${listing.absolute_margin.toLocaleString("es-ES")}€` : "—"}
-          </p>
-          {listing.bargain_score != null && (
-            <p className="text-xs text-neutral-500">
-              ({(listing.bargain_score * 100).toFixed(1)}% vs precio predicho)
-            </p>
-          )}
-        </div>
-        <div>
-          <p className="text-xs text-neutral-500">Kilometraje</p>
-          <p className="text-xl font-semibold">{fmtKm(listing.mileage)}</p>
-        </div>
-        <div>
-          <p className="text-xs text-neutral-500">Riesgo</p>
-          <p className="text-xl font-semibold">
-            {listing.risk_score != null ? listing.risk_score.toFixed(3) : "—"}
-          </p>
-        </div>
-      </div>
-
-      {listing.url && (
-        <a
-          href={listing.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-block rounded-lg border border-blue-300 px-4 py-2 text-sm font-medium text-blue-600 hover:bg-blue-50 dark:border-blue-800 dark:text-blue-400 dark:hover:bg-blue-950"
-        >
-          Ver anuncio original ↗
-        </a>
-      )}
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        {listing.image_urls?.length > 0 && (
-          <Section title="Imágenes del anuncio">
-            <ImageCarousel images={listing.image_urls} alt={title} />
-          </Section>
-        )}
-        <Section title="Vehículo">
-          {vehicle ? (
-            <div className="space-y-0.5">
-              <SignalRow label="Marca" value={vehicle.brand} />
-              <SignalRow label="Modelo" value={vehicle.model ?? "—"} />
-              <SignalRow label="Generación" value={vehicle.generation ?? "—"} />
-              <SignalRow label="Variante" value={vehicle.variant ?? "—"} />
-              <SignalRow label="Año" value={vehicle.year ?? "—"} />
-              <SignalRow label="Matriculación" value={vehicle.registration_date ?? "—"} />
-              <SignalRow label="Combustible" value={vehicle.fuel ?? "—"} />
-              <SignalRow label="Cambio" value={vehicle.transmission ?? "—"} />
-              <SignalRow label="Tracción" value={vehicle.drivetrain ?? "—"} />
-              <SignalRow label="Potencia" value={vehicle.power_kw != null ? `${vehicle.power_kw} kW` : "—"} />
-              <SignalRow label="Cilindrada" value={vehicle.engine_cc != null ? `${vehicle.engine_cc} cc` : "—"} />
-              <SignalRow label="Emisiones" value={vehicle.co2_g_km != null ? `${vehicle.co2_g_km} g/km` : "—"} />
-              <SignalRow label="Carrocería" value={vehicle.body_type ?? "—"} />
-            </div>
-          ) : (
-            <p className="text-sm text-neutral-500">Sin datos de vehículo.</p>
-          )}
-        </Section>
-
-        <Section title="Estado del coche">
-          {listing.photo_signals ? (
-            <div className="space-y-0.5">
-              <SignalRow
-                label="Probabilidad de daño"
-                value={cvProb != null ? `${(cvProb * 100).toFixed(0)}%` : "—"}
-              />
-              <SignalRow label="Daño exterior visible" value={hasDamage ? "Sí" : "No detectado"} />
-              <SignalRow
-                label="Tipos de daño"
-                value={damageTypes.length ? damageTypes.join(", ") : "Ninguno"}
-              />
-              <SignalRow
-                label="Interior"
-                value={
-                  interiorImages === 0
-                    ? "Sin fotos analizadas"
-                    : interiorDamage.length
-                      ? interiorDamage.join(", ")
-                      : "Sin desgaste detectado"
-                }
-              />
-              <SignalRow label="Imágenes analizadas" value={analyzedImages ?? "—"} />
-            </div>
-          ) : (
-            <p className="text-sm text-neutral-500">
-              Sin análisis de imágenes (CV no disponible o no ejecutado).
-            </p>
-          )}
-
-          <h3 className="mt-4 mb-2 text-xs font-bold uppercase tracking-wide text-neutral-500">
-            Señales de texto
-          </h3>
-          {signals ? (
-            <div className="space-y-0.5">
-              <SignalRow
-                label="Sin accidentes"
-                value={accFree == null ? "Desconocido" : accFree ? "Sí" : "No"}
-              />
-              <SignalRow
-                label="Confianza"
-                value={accConf != null ? `${(accConf * 100).toFixed(0)}%` : "—"}
-              />
-              <SignalRow
-                label="Palabras clave"
-                value={keywords.length ? keywords.join(", ") : "Ninguna"}
-              />
-            </div>
-          ) : (
-            <p className="text-sm text-neutral-500">Sin señales de texto.</p>
-          )}
-          {textProblem && (
-            <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200">
-              <strong>Problemas detectados en título/descripción:</strong>{" "}
-              {textProblems.join(", ") || "revisar texto"}
-            </div>
-          )}
-        </Section>
-      </div>
-
-      {listing.is_historical && <Section title="Razón de archivado"><p className="text-sm">{listing.status === "SOLD" ? "Marcado como vendido." : "Anuncio histórico o ya no localizado en la fuente."}</p></Section>}
-      {!listing.is_historical && <MarketSections listing={listing} />}
-
-      <Section title="Descripción y comentarios del vendedor">
-        {listing.snapshots.some((s) => s.description || s.title) ? listing.snapshots.slice().reverse().map((s) => (
-          <article key={s.id} className="mb-4 border-b border-neutral-200 pb-4 last:mb-0 last:border-0 dark:border-neutral-800">
-            <p className="mb-1 text-xs text-neutral-500">{fmtDate(s.scraped_at)}</p>
-            {s.title && <h3 className="font-semibold">{s.title}</h3>}
-            <p className="mt-2 whitespace-pre-wrap text-sm leading-6">{s.description || "Sin descripción"}</p>
-            {s.seller_comment && <p className="mt-3 whitespace-pre-wrap border-t border-neutral-100 pt-3 text-sm leading-6 dark:border-neutral-800"><strong>Comentarios del anunciante:</strong>{"\n"}{s.seller_comment}</p>}
-          </article>
-        )) : <p className="text-sm text-neutral-500">No hay descripción ni comentarios guardados.</p>}
-      </Section>
-
-      <div className="grid gap-6 lg:grid-cols-2">
-        <Section title="Historial de precios">
-          {listing.snapshots.length > 0 ? (
-            <>
-              <PriceChart
-                points={listing.snapshots.map((s) => ({
-                  scraped_at: s.scraped_at,
-                  price: s.price,
-                  mileage: s.mileage,
-                }))}
-              />
-              <div className="mt-4 max-h-64 space-y-1 overflow-auto text-sm">
-                {listing.snapshots
-                  .slice()
-                  .reverse()
-                  .map((s) => (
-                    <div
-                      key={s.id}
-                      className="flex justify-between border-b border-neutral-100 py-1 last:border-0 dark:border-neutral-800"
-                    >
-                      <span className="text-neutral-500">{fmtDate(s.scraped_at)}</span>
-                      <span className="font-medium">{fmtMoney(s.price, s.currency)}</span>
-                      <span className="text-neutral-500">{fmtKm(s.mileage)}</span>
-                    </div>
-                  ))}
-              </div>
-            </>
-          ) : (
-            <p className="text-sm text-neutral-500">Sin snapshots registrados.</p>
-          )}
-        </Section>
-
-        <Section title="Eventos">
-          {listing.events.length > 0 ? (
-            <ul className="space-y-3">
-              {listing.events
-                .slice()
-                .sort((a, b) => b.event_timestamp.localeCompare(a.event_timestamp))
-                .map((ev) => (
-                  <li key={ev.id} className="text-sm">
-                    <div className="flex items-center justify-between">
-                      <span className="font-medium">
-                        {EVENT_LABELS[ev.event_type] ?? ev.event_type}
-                      </span>
-                      <span className="text-xs text-neutral-500">{fmtDate(ev.event_timestamp)}</span>
-                    </div>
-                    {ev.new_value && (
-                      <pre className="mt-1 overflow-x-auto rounded bg-neutral-100 p-2 text-xs dark:bg-neutral-800">
-                        {JSON.stringify(ev.new_value, null, 2)}
-                      </pre>
-                    )}
-                  </li>
-                ))}
-            </ul>
-          ) : (
-            <p className="text-sm text-neutral-500">Sin eventos registrados.</p>
-          )}
-        </Section>
-      <Section title="Mercado del modelo">
-          {listing.market ? (
-            <div className="space-y-0.5">
-              <SignalRow label="Unidades en venta" value={listing.market.count} />
-              <SignalRow label="Precio mínimo" value={fmtMoney(listing.market.min_price, listing.market.currency)} />
-              <SignalRow label="Mediana (P50)" value={fmtMoney(listing.market.p50, listing.market.currency)} />
-              <SignalRow label="Precio máximo" value={fmtMoney(listing.market.max_price, listing.market.currency)} />
-              <SignalRow label="Media" value={fmtMoney(listing.market.mean_price, listing.market.currency)} />
-              {listing.price != null && listing.market.p50 != null && (
-                <SignalRow
-                  label="vs mediana"
-                  value={<span className={(listing.price < listing.market.p50) ? "text-green-600" : "text-red-500"}>
-                    {listing.price < listing.market.p50 ? "↓" : "↑"} {Math.abs(((listing.price - listing.market.p50) / listing.market.p50 * 100)).toFixed(0)}%
-                  </span>}
-                />
-              )}
-            </div>
-          ) : (
-            <p className="text-sm text-neutral-500">Sin datos de mercado.</p>
-          )}
-        </Section>
-
-        {listing.import_breakdown && (
-          <Section title="Coste de importación a España">
-            <div className="space-y-0.5">
-              <SignalRow label="País origen" value={listing.import_breakdown.source_country} />
-              <SignalRow label="Transporte" value={fmtMoney(listing.import_breakdown.transport_cost, "EUR")} />
-              <SignalRow label="Impuesto matriculación" value={fmtMoney(listing.import_breakdown.registration_tax, "EUR")} />
-              <SignalRow label="ITV / inspección" value={fmtMoney(listing.import_breakdown.itv_inspection, "EUR")} />
-              <SignalRow label="Gestoría / tasas" value={fmtMoney(listing.import_breakdown.registration_fees, "EUR")} />
-              <SignalRow
-                label="Total importación"
-                value={<span className="font-bold text-amber-600">{fmtMoney(listing.import_breakdown.total_import_cost, "EUR")}</span>}
-              />
-              <SignalRow
-                label="Precio total en España"
-                value={<span className="font-bold text-blue-600">{fmtMoney(listing.import_breakdown.total_cost_es, "EUR")}</span>}
-              />
-              <SignalRow label="Reglas" value={listing.import_breakdown.rules_version} />
-            </div>
-          </Section>
-        )}
-
-      </div>
-
-      <Section title="Análisis por imagen">
-        {listing.photo_analyses.length > 0 ? (
-          <ul className="space-y-2">
-            {listing.photo_analyses.map((a) => (
-              <li key={a.id} className="flex items-center justify-between gap-4 text-sm">
-                <span className="truncate text-neutral-500">{a.image_url}</span>
-                <span className="flex shrink-0 items-center gap-2">
-                  <span className="font-medium">{a.label ?? "—"}</span>
-                  {a.probability != null && (
-                    <span className="text-xs text-neutral-500">
-                      {(a.probability * 100).toFixed(0)}%
-                    </span>
-                  )}
-                </span>
+              <li key={d.country} className="flex items-start gap-3 py-3 first:pt-0">
+                <Plate country={d.country} />
+                <div className="min-w-0 flex-1">
+                  <h3 className="font-semibold">{countryName(d.country)}</h3>
+                  <p className="text-sm text-muted">
+                    Venta estimada {fmtMoney(d.sale_value)}
+                    {d.margin != null && `, coste total ${fmtMoney(d.total_cost)}`}
+                  </p>
+                </div>
+                <p className="shrink-0 text-right font-semibold">
+                  {d.margin != null ? <Margin value={d.margin} /> : <span className="text-sm font-normal text-muted">Sin impuestos<br />calculados</span>}
+                </p>
               </li>
             ))}
           </ul>
         ) : (
-          <p className="text-sm text-neutral-500">Sin análisis por imagen.</p>
+          <p className="text-sm text-muted">No hay comparables suficientes en otros países.</p>
         )}
-      </Section>
+        {analysis.warnings.length > 0 && (
+          <div className="mt-4 space-y-2">
+            {analysis.warnings.map((warning) => <Notice key={warning} tone="warn">{MARKET_WARNINGS[warning]}</Notice>)}
+          </div>
+        )}
+        {breakdown && (
+          <details className="mt-4 text-sm">
+            <summary className={linkClass}>Desglose del coste hasta España</summary>
+            <div className="mt-2">
+              <DataList>
+                <DataRow label="Transporte">{fmtMoney(breakdown.transport_cost)}</DataRow>
+                <DataRow label="Impuesto de matriculación">{fmtMoney(breakdown.registration_tax)}</DataRow>
+                <DataRow label="ITV e inspección">{fmtMoney(breakdown.itv_inspection)}</DataRow>
+                <DataRow label="Gestoría y tasas">{fmtMoney(breakdown.registration_fees)}</DataRow>
+                <DataRow label="Total de importación">{fmtMoney(breakdown.total_import_cost)}</DataRow>
+                <DataRow label="Compra más importación">{fmtMoney(breakdown.total_cost_es)}</DataRow>
+                <DataRow label="Reglas fiscales">{breakdown.rules_version}</DataRow>
+              </DataList>
+            </div>
+          </details>
+        )}
+      </Panel>
     </div>
+  );
+}
+
+function MarketBar({ country, market, highest }: { country?: string; market: MarketValue; highest: number }) {
+  return (
+    <li>
+      <div className="flex items-center gap-2 text-sm">
+        {country && <Plate country={country} size="sm" />}
+        <span className="font-semibold">{country ? countryName(country) : "Media europea"}</span>
+        <span className="text-muted">
+          {market.comparables} comparables{market.confidence === "medium" && ", orientativo"}
+        </span>
+        <span className="ml-auto font-semibold tabular-nums">{fmtMoney(market.value)}</span>
+      </div>
+      <div className="mt-1.5 h-2" aria-hidden="true">
+        <div className={`h-full rounded-r-full ${country ? "bg-chart-price" : "bg-control-line"}`} style={{ width: `${(market.value / highest) * 100}%` }} />
+      </div>
+    </li>
+  );
+}
+
+function ConditionPanel({ listing }: { listing: ListingDetail }) {
+  const photos = listing.photo_signals;
+  const signals = listing.text_signals ?? listing.condition_signals;
+  const damages = (photos?.damage_types as string[] | undefined) ?? [];
+  const damageProbability = photos?.photo_damage_prob as number | undefined;
+  const interiorImages = (photos?.interior_images as number | undefined) ?? 0;
+  const interiorDamage = (photos?.interior_damage_types as string[] | undefined) ?? [];
+  const keywords = (signals?.keywords_found as string[] | undefined) ?? [];
+  const accidentFree = signals?.accident_free as boolean | null | undefined;
+  const confidence = signals?.confidence as number | undefined;
+  const problem = hasSellerProblem(listing);
+  const label = conditionLabel(listing);
+
+  return (
+    <Panel title="Estado del coche">
+      <div className="space-y-4">
+        {problem ? (
+          <Notice tone="bad">Problema declarado: {sellerProblems(listing).map(problemLabel).join(", ") || "revisa el texto del vendedor"}.</Notice>
+        ) : (
+          <Notice tone={label === "sin averías declaradas" ? "good" : "info"}>
+            {label.charAt(0).toUpperCase() + label.slice(1)}.
+          </Notice>
+        )}
+        {signals && (
+          <DataList>
+            <DataRow label="Declarado sin accidentes">{accidentFree ? "Sí" : "No lo indica"}</DataRow>
+            {confidence != null && <DataRow label="Confianza de la lectura">{fmtPercent(confidence)}</DataRow>}
+            {keywords.length > 0 && <DataRow label="Expresiones encontradas">{keywords.join(", ")}</DataRow>}
+          </DataList>
+        )}
+        <div>
+          <h3 className="mb-1 font-semibold">Fotos</h3>
+          {photos ? (
+            <DataList>
+              <DataRow label="Daño exterior">{photos.has_visible_damage === true ? damages.join(", ") || "Posible" : "No detectado"}</DataRow>
+              {damageProbability != null && <DataRow label="Probabilidad de daño">{fmtPercent(damageProbability)}</DataRow>}
+              <DataRow label="Interior">
+                {interiorImages === 0 ? "Sin fotos analizadas" : interiorDamage.join(", ") || "Sin desgaste detectado"}
+              </DataRow>
+              <DataRow label="Fotos analizadas">{String(photos.analyzed_images ?? "Sin dato")}</DataRow>
+            </DataList>
+          ) : (
+            <p className="text-sm text-muted">Las fotos de este anuncio no se han analizado.</p>
+          )}
+          {listing.photo_analyses.length > 0 && (
+            <details className="mt-3 text-sm">
+              <summary className={linkClass}>Resultado de cada foto</summary>
+              <ul className="mt-2 divide-y divide-line">
+                {listing.photo_analyses.map((analysis, i) => (
+                  <li key={analysis.id} className="flex justify-between gap-4 py-2">
+                    <a href={analysis.image_url} target="_blank" rel="noopener noreferrer" className={linkClass}>Foto {i + 1}</a>
+                    <span>
+                      {analysis.label ?? "Sin resultado"}
+                      {analysis.probability != null && ` (${fmtPercent(analysis.probability)})`}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+        </div>
+      </div>
+    </Panel>
+  );
+}
+
+function SellerText({ snapshots }: { snapshots: ListingSnapshotRead[] }) {
+  // Solo las versiones distintas: un cambio de precio repite el mismo texto.
+  const versions: ListingSnapshotRead[] = [];
+  for (const snapshot of [...snapshots].sort((a, b) => b.scraped_at.localeCompare(a.scraped_at))) {
+    const previous = versions.at(-1);
+    if (!snapshot.description && !snapshot.seller_comment) continue;
+    if (previous?.description === snapshot.description && previous?.seller_comment === snapshot.seller_comment) continue;
+    versions.push(snapshot);
+  }
+  const [latest, ...older] = versions;
+  return (
+    <Panel title="Descripción del vendedor">
+      {latest ? <TextVersion snapshot={latest} /> : <p className="text-sm text-muted">No hay descripción guardada.</p>}
+      {older.length > 0 && (
+        <details className="mt-5 border-t border-line pt-4 text-sm">
+          <summary className={linkClass}>Versiones anteriores ({older.length})</summary>
+          <div className="mt-4 space-y-6">
+            {older.map((snapshot) => (
+              <article key={snapshot.id}>
+                <h3 className="mb-1 font-semibold">{fmtDateTime(snapshot.scraped_at)}</h3>
+                <TextVersion snapshot={snapshot} />
+              </article>
+            ))}
+          </div>
+        </details>
+      )}
+    </Panel>
+  );
+}
+
+function TextVersion({ snapshot }: { snapshot: ListingSnapshotRead }) {
+  return (
+    <div className="space-y-4">
+      {snapshot.description && <ExpandableText text={snapshot.description} />}
+      {snapshot.seller_comment && snapshot.seller_comment !== snapshot.description && <ExpandableText text={snapshot.seller_comment} />}
+    </div>
+  );
+}
+
+function PriceHistory({ snapshots }: { snapshots: ListingSnapshotRead[] }) {
+  const ordered = [...snapshots].sort((a, b) => b.scraped_at.localeCompare(a.scraped_at));
+  return (
+    <Panel title="Historial de precio">
+      <PriceChart points={snapshots.map(({ scraped_at, price }) => ({ scraped_at, price }))} />
+      {ordered.length > 1 && (
+        <details className="mt-4 text-sm">
+          <summary className={linkClass}>Ver los {ordered.length} registros</summary>
+          <div className="mt-3 max-h-72 overflow-auto">
+            <table className="w-full text-left tabular-nums">
+              <thead className="text-muted">
+                <tr><th className="py-1.5 font-medium">Fecha</th><th className="py-1.5 text-right font-medium">Precio</th><th className="py-1.5 text-right font-medium">Kilómetros</th></tr>
+              </thead>
+              <tbody className="divide-y divide-line">
+                {ordered.map((s) => (
+                  <tr key={s.id}>
+                    <td className="py-1.5">{fmtDateTime(s.scraped_at)}</td>
+                    <td className="py-1.5 text-right font-semibold">{fmtMoney(s.price, s.currency)}</td>
+                    <td className="py-1.5 text-right">{fmtKm(s.mileage)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
+    </Panel>
+  );
+}
+
+const EVENT_LABELS: Record<string, string> = {
+  LISTED: "Visto por primera vez",
+  PRICE_CHANGED: "Cambio de precio",
+  DESCRIPTION_CHANGED: "Cambio en el texto",
+  MILEAGE_CHANGED: "Cambio de kilometraje",
+  STATUS_CHANGED: "Cambio de estado",
+  REMOVED: "Retirado de la fuente",
+  REAPPEARED: "Publicado de nuevo",
+};
+
+function eventValue(value: Record<string, unknown> | null): string | null {
+  if (value?.price != null) return fmtMoney(Number(value.price));
+  if (value?.mileage != null) return fmtKm(Number(value.mileage));
+  if (typeof value?.status === "string") return STATUS_LABELS[value.status as ListingStatus] ?? value.status;
+  return null;
+}
+
+function Events({ events }: { events: ListingEventRead[] }) {
+  if (!events.length) return <p className="text-sm text-muted">Sin cambios registrados.</p>;
+  return (
+    <ul className="max-h-80 divide-y divide-line overflow-auto text-sm">
+      {[...events].sort((a, b) => b.event_timestamp.localeCompare(a.event_timestamp)).map((event) => {
+        const before = eventValue(event.old_value);
+        const after = eventValue(event.new_value);
+        return (
+          <li key={event.id} className="flex items-baseline justify-between gap-4 py-2.5">
+            <div>
+              <p className="font-semibold">{EVENT_LABELS[event.event_type] ?? event.event_type}</p>
+              {after && <p className="text-muted">{before ? `De ${before} a ${after}` : after}</p>}
+            </div>
+            <time dateTime={event.event_timestamp} className="shrink-0 text-muted">{fmtDateTime(event.event_timestamp)}</time>
+          </li>
+        );
+      })}
+    </ul>
   );
 }

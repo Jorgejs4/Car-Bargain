@@ -1,7 +1,16 @@
+import type { Metadata } from "next";
 import { WorkerStatus } from "@/components/WorkerStatus";
+import { Page, PageHeader } from "@/components/ui";
 
-export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: "Tareas automáticas" };
 
 export default function WorkerPage() {
-  return <div className="mx-auto max-w-5xl space-y-4 px-4 py-8"><h1 className="text-2xl font-bold">Estado del Worker</h1><p className="text-sm text-neutral-500">Resumen de Celery: procesos en ejecución, pendientes y programados.</p><WorkerStatus /></div>;
+  return (
+    <Page width="narrow">
+      <PageHeader title="Tareas automáticas">
+        El proceso que busca anuncios, lee las fichas y calcula los valores cuatro veces al día.
+      </PageHeader>
+      <WorkerStatus />
+    </Page>
+  );
 }

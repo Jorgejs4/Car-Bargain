@@ -1,0 +1,60 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState, type FormEvent } from "react";
+import { buttonPrimary, controlClass, Field, linkClass, Notice, Page, PageHeader } from "@/components/ui";
+
+export function AuthForm({
+  title,
+  intro,
+  submitLabel,
+  errorText,
+  newAccount = false,
+  other,
+  onSubmit,
+}: {
+  title: string;
+  intro: string;
+  submitLabel: string;
+  errorText: string;
+  newAccount?: boolean;
+  other: { href: string; label: string };
+  onSubmit: (email: string, password: string) => Promise<unknown>;
+}) {
+  const router = useRouter();
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [state, setState] = useState<"idle" | "sending" | "error">("idle");
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setState("sending");
+    try {
+      await onSubmit(email, password);
+      router.push("/");
+      router.refresh();
+    } catch {
+      setState("error");
+    }
+  }
+
+  return (
+    <Page width="form">
+      <PageHeader title={title}>{intro}</PageHeader>
+      <form onSubmit={submit} className="space-y-5 rounded-lg bg-surface p-6">
+        {state === "error" && <Notice tone="bad">{errorText}</Notice>}
+        <Field label="Email">
+          <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={controlClass} />
+        </Field>
+        <Field label={newAccount ? "Contraseña (8 caracteres como mínimo)" : "Contraseña"}>
+          <input required minLength={8} type="password" autoComplete={newAccount ? "new-password" : "current-password"} value={password} onChange={(e) => setPassword(e.target.value)} className={controlClass} />
+        </Field>
+        <button type="submit" disabled={state === "sending"} className={`${buttonPrimary} w-full`}>
+          {state === "sending" ? "Enviando…" : submitLabel}
+        </button>
+        <p className="text-center text-sm"><Link href={other.href} className={linkClass}>{other.label}</Link></p>
+      </form>
+    </Page>
+  );
+}
