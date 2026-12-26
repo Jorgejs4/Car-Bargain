@@ -50,7 +50,7 @@ from app.services.vision import (
     get_vision_analyzer,
     release_vision_analyzer,
 )
-from celery.signals import task_prerun
+from celery.signals import task_postrun, task_prerun
 from scrapers.autoscout24.scraper import AutoScout24Scraper
 from scrapers.base.condition import (
     ANALYZER_VERSION,
@@ -66,6 +66,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from workers.celery_app import celery_app
+from workers.memory import return_free_memory
 
 logger = logging.getLogger(__name__)
 
@@ -124,6 +125,13 @@ def _free_photo_model(task=None, **_) -> None:
     """El modelo de fotos y un scraper juntos van muy justos en los 512 MB del worker."""
     if task is not None and not task.name.startswith("images."):
         release_vision_analyzer()
+        return_free_memory()
+
+
+@task_postrun.connect
+def _return_memory(**_) -> None:
+    """Sin esto cada tarea deja su pico reservado y la siguiente se suma encima."""
+    return_free_memory()
 
 
 def _enqueue_analyze(listing_id: int) -> None:

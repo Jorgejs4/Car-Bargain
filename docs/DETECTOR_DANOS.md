@@ -32,4 +32,21 @@ completa) y 7 (ligera).
   las borra al terminar. Van en la última prioridad de la cola para no retrasar el resto.
 - El modelo (91 MB) se descarga de una versión de GitHub al construir la imagen, con
   comprobación de SHA256. En el PC: `python backend/scripts/download_vision_model.py`.
+- Al construir la imagen, `split_vision_model.py` separa los pesos en un `.bin` que se lee
+  directamente del disco: unos 85 MB menos de memoria fija, mismo resultado y un 13 % más de
+  tiempo por foto.
 - Se enciende con `CV_ENABLED=true` en el worker.
+
+## Memoria del worker
+
+El servidor da 512 MB para el proceso principal, el reloj y el que hace las tareas. Tras cada
+tarea se devuelve la memoria libre al sistema (`workers/memory.py`), los precios se guardan por
+bloques y Celery renueva el proceso si se pasa del límite de `celery_app.py`.
+
+Pico en Docker con 512 MB, 12.000 anuncios y dos medidas de cada uno (guardar 928 anuncios,
+fotos y precios, tres veces):
+
+| Versión | Pico |
+|---|---|
+| Anterior | 464 y 473 MB |
+| Actual | 309 y 348 MB |

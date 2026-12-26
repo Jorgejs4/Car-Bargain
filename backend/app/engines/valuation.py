@@ -45,6 +45,9 @@ CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
 
 MIN_COMPARABLES = 3
+# Cada análisis es un JSON largo: se guardan por bloques para que la memoria no
+# dependa de cuántos anuncios haya.
+_SAVE_BLOCK = 500
 _HIGH_CONFIDENCE_COMPARABLES = 5
 # Para hablar de margen hace falta más. Con menos de 8 comparables, el margen
 # anunciado era casi el doble del real; y al elegir los coches con más margen se
@@ -468,14 +471,18 @@ def score_all(session: Session) -> dict:
     rows = fetch_market_rows(session)
     models = MarketModels(rows)
 
-    values: list[dict] = []
+    scored = opportunities = 0
+    block: list[dict] = []
     errors: dict[str, list[float]] = defaultdict(list)
     for row in rows:
         analysis = analyze(row, models)
-        values.append(
-            _listing_values(row, analysis)
-            | {"duplicate_of_id": models.duplicates.get(row.listing_id)}
-        )
+        values = _listing_values(row, analysis)
+        scored += values["predicted_price"] is not None
+        opportunities += (values["cross_border_margin"] or 0) > 0
+        block.append(values | {"duplicate_of_id": models.duplicates.get(row.listing_id)})
+        if len(block) == _SAVE_BLOCK:
+            session.execute(update(Listing), block)
+            block = []
         # Cada coche se predice sin usar su propio anuncio: el error es honesto.
         local = analysis["markets"].get(row.country)
         if local and row.price >= _MIN_REAL_PRICE:
@@ -483,17 +490,17 @@ def score_all(session: Session) -> dict:
         if analysis["europe"] and row.price >= _MIN_REAL_PRICE:
             errors["EUROPE"].append(abs(analysis["europe"]["value"] - row.price) / row.price)
 
-    if values:
-        session.execute(update(Listing), values)
-        session.expire_all()
+    if block:
+        session.execute(update(Listing), block)
+    session.expire_all()
 
     result = {
         "trained": bool(rows),
         "listings": len(rows),
-        "scored": sum(v["predicted_price"] is not None for v in values),
+        "scored": scored,
         "excluded": sum(row.has_problem for row in rows),
         "duplicates": len(models.duplicates),
-        "opportunities": sum((v["cross_border_margin"] or 0) > 0 for v in values),
+        "opportunities": opportunities,
         "median_error": {
             market: {"error": round(median(errs), 4), "n": len(errs)}
             for market, errs in sorted(errors.items())

@@ -1,3 +1,4 @@
+import sys
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.core.config import settings
@@ -33,6 +34,13 @@ celery_app.conf.update(
     # segundo (2,6 millones al mes); la espera larga recibe la tarea igual de rápido.
     broker_transport_options={"polling_interval": 60},
 )
+
+# Red de seguridad: si una tarea lleva el proceso más allá de esto, Celery lo
+# cambia por uno nuevo al terminarla. De los 512 MB del servidor, otros 150 son
+# del proceso principal y el reloj. El valor cuenta también unos 90 MB del modelo
+# de fotos, que Linux libera si falta sitio. Windows no sabe medirlo.
+if sys.platform != "win32":
+    celery_app.conf.worker_max_memory_per_child = 400_000  # KB
 
 # Cuatro turnos al día, con las tareas juntas. Neon se apaga tras 5 minutos sin
 # consultas: con tareas cada 15 minutos no llegaba a hacerlo y agotaba el plan
