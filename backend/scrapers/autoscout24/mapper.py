@@ -31,6 +31,11 @@ _FUEL_MAP = {
     "hibrido": "hybrid",
     "híbrido enchufable": "plug-in-hybrid",
     "hibrido enchufable": "plug-in-hybrid",
+    # AutoScout24 agrupa así híbridos ligeros, completos y enchufables.
+    "electro/gasolina": "hybrid",
+    "electro/diésel": "hybrid",
+    "gas licuado (glp)": "lpg",
+    "gas natural (cng)": "cng",
     "glp": "lpg",
     "gpl": "lpg",
     "gnc": "cng",
@@ -38,10 +43,16 @@ _FUEL_MAP = {
     "hidrogeno": "hydrogen",
 }
 
+# "300 e", "530e", "GTE"... se venden muy por encima de un híbrido ligero.
+_PLUG_IN_RE = re.compile(
+    r"\b(?:plug[- ]?in|phev|e-?hybrid|gte|tfsi ?e|enchufable|\d{2,3} ?d?e)\b", re.IGNORECASE
+)
+
 _TRANSMISSION_MAP = {
     "manual": "manual",
     "automático": "automatic",
     "automatic": "automatic",
+    "semiautomático": "semi-automatic",
     "semi-automático": "semi-automatic",
     "semi-automatico": "semi-automatic",
     "doble embrague": "dual-clutch",
@@ -115,6 +126,11 @@ def _detail_value(vehicle_details, aria_path: tuple[str, ...]) -> str | None:
     return None
 
 
+def _fuel(raw_fuel: str | None, title: str) -> str | None:
+    fuel = _lookup(raw_fuel, _FUEL_MAP)
+    return "plug-in-hybrid" if fuel == "hybrid" and _PLUG_IN_RE.search(title) else fuel
+
+
 class AutoScout24Mapper(BaseMapper):
     """Convierte un anuncio raw del SRP en un `NormalizedListing`."""
 
@@ -174,7 +190,7 @@ class AutoScout24Mapper(BaseMapper):
             variant=variant,
             year=_parse_year(_detail_value(vehicle_details, ("año", "year"))),
             mileage=_parse_es_number(mileage_in_km),
-            fuel=_lookup(vehicle.get("fuel"), _FUEL_MAP),
+            fuel=_fuel(vehicle.get("fuel"), title),
             transmission=_lookup(vehicle.get("transmission"), _TRANSMISSION_MAP),
             power_kw=_parse_power_kw(_detail_value(vehicle_details, ("potencia", "power"))),
             co2_g_km=None,

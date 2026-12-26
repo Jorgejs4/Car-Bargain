@@ -30,6 +30,34 @@ class Settings(BaseSettings):
     # periódico a .github/workflows/scrape-trigger.yml.
     scraper_scheduler: str = "celery"
 
+    # AutoScout24: modelos que se buscan en todos los países ("marca/modelo",
+    # como aparecen en la URL). Sin comparables del mismo modelo en cada país no
+    # hay modelo local; por eso se buscan modelos concretos y no anuncios al azar.
+    scraper_target_models: list[str] = [
+        "volkswagen/golf",
+        "bmw/320",
+        "audi/a4",
+        "mercedes-benz/c-220",
+        "volkswagen/passat",
+        "audi/a3",
+        "bmw/520",
+        "mercedes-benz/e-220",
+        "volkswagen/tiguan",
+        "audi/q5",
+        "bmw/x3",
+        "mercedes-benz/a-180",
+        "volvo/xc60",
+        "skoda/octavia",
+        "mini/cooper",
+        "porsche/macan",
+        "bmw/118",
+        "audi/a6",
+        "ford/focus",
+        "volkswagen/polo",
+    ]
+    # Modelos por ejecución: 5 modelos x 8 países = 40 páginas, unos 4 minutos.
+    scraper_models_per_run: int = 5
+
     # Clave compartida de los endpoints internos POST /internal/* (no públicos).
     internal_api_key: str = "dev-internal-key-change-me"
 
@@ -53,6 +81,8 @@ class Settings(BaseSettings):
     cv_pretrained: str = "laion400m_e32"
     # Probabilidad mínima para considerar daño visible en una foto.
     damage_prob_min: float = 0.65
+    # Fotos analizadas por anuncio: bastan para ver exterior e interior.
+    cv_max_images: int = 16
     # Penalización de riesgo cuando el texto dice "sin accidentes" pero la foto muestra daño.
     contradiction_tolerance: float = 0.3
 

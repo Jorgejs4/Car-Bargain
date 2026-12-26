@@ -20,7 +20,6 @@ import httpx
 import redis
 from app.core.config import settings
 from app.db.session import SessionLocal
-from app.engines.import_costs import estimate_for_listing
 from app.engines.valuation import score_all
 from app.models import (
     AlertPreference,
@@ -35,9 +34,8 @@ from app.models import (
     Vehicle,
 )
 from app.schemas.photo_analysis import PhotoAnalysisResult
-from app.services.alerts import evaluate_alerts
-from app.services.deal_filters import is_clean_deal
-from app.services.detail_text import fetch_listing_detail, translate_to_spanish
+from app.services.alerts import EvalResult, evaluate_alerts
+from app.services.detail_text import fetch_listing_detail
 from app.services.email_sender import send_deal_email
 from app.services.ingest import ingest_listings
 from app.services.listing_images import ensure_local_images
@@ -49,10 +47,16 @@ from app.services.vision import (
     get_vision_analyzer,
 )
 from scrapers.autoscout24.scraper import AutoScout24Scraper
+from scrapers.base.condition import (
+    ANALYZER_VERSION,
+    extract_condition_signals,
+    languages_for_country,
+)
+from scrapers.base.detail import seller_text
 from scrapers.base.interfaces import BaseScraper
 from scrapers.coches_net.scraper import CochesNetScraper
 from scrapers.mobile_de.scraper import MobileDeScraper
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from workers.celery_app import celery_app
@@ -104,6 +108,11 @@ def _latest_snapshot(session: Session, listing_id: int) -> ListingSnapshot | Non
     )
 
 
+def _risk(photo_signals: dict | None, text_signals: dict | None) -> tuple[Decimal, bool]:
+    risk, needs_review = evaluate_damage_risk(photo_signals, text_signals)
+    return Decimal(str(risk)), needs_review
+
+
 def _enqueue_analyze(listing_id: int) -> None:
     """Encola el análisis CV del listing si está habilitado."""
     if settings.cv_enabled:
@@ -131,6 +140,15 @@ def scrape_mobile_de(
     )
 
 
+def models_for_run(now: float | None = None) -> list[str]:
+    """Modelos de este turno. Rotan cada seis horas, sin guardar estado."""
+    models, size = settings.scraper_target_models, settings.scraper_models_per_run
+    if len(models) <= size:
+        return list(models)
+    start = int((time.time() if now is None else now) // (6 * 3600)) * size
+    return [models[(start + i) % len(models)] for i in range(size)]
+
+
 @celery_app.task(
     name="scrape.autoscout24",
     autoretry_for=(httpx.HTTPError,),
@@ -142,14 +160,14 @@ def scrape_autoscout24(
     save_raw_response: bool = True,
     enqueue_image_downloads: bool = True,
 ) -> dict:
-    """Scrapea AutoScout24 en toda la UE e ingesta los anuncios."""
+    """Busca en toda la UE los modelos que tocan en este turno e ingesta los anuncios."""
     return _run_scrape(
         "autoscout24",
         AutoScout24Scraper(),
         max_pages=max_pages,
         save_raw_response=save_raw_response,
         enqueue_image_downloads=enqueue_image_downloads,
-        scraper_kwargs={"country_codes": ["EU"]},
+        scraper_kwargs={"country_codes": ["EU"], "models": models_for_run() or None},
     )
 
 
@@ -249,63 +267,73 @@ def enrich_listing_text(listing_id: int) -> dict:
         if latest is None:
             return {"listing_id": listing_id, "status": "no_snapshot"}
 
-        detail = fetch_listing_detail(listing.source, listing.url)
-        title = detail.get("title") or latest.title
-        original_description = (
-            detail.get("description")
-            or (latest.raw_data or {}).get("original_description")
-            or latest.description
-        )
-        original_comment = detail.get("seller_comment") or latest.seller_comment
-        lang = {"ES": "es", "DE": "de", "AT": "de", "FR": "fr", "LU": "fr", "IT": "it", "NL": "nl", "BE": "nl"}.get(
-            (listing.country or "").upper(), "en"
-        )
-        description = translate_to_spanish(original_description, lang)
-        seller_comment = translate_to_spanish(original_comment, lang)
-        from scrapers.base.condition import extract_condition_signals
+        fetch_status = "ok"
+        try:
+            detail = fetch_listing_detail(listing.source, listing.url)
+        except httpx.HTTPStatusError as exc:
+            # Una ficha que ya no existe no vuelve: se anota y no se repite.
+            if exc.response.status_code == 403:
+                # Bloqueo del portal: queda pendiente para el siguiente turno.
+                return {"listing_id": listing_id, "status": "blocked"}
+            if exc.response.status_code not in (404, 410):
+                raise
+            detail = {}
+            fetch_status = f"http_{exc.response.status_code}"
+
+        # Se guarda el texto original del vendedor: el análisis lee cada idioma
+        # directamente y así no depende de un traductor externo con cuota.
+        description = detail.get("description") or seller_text(latest.description)
+        seller_comment = detail.get("seller_comment") or seller_text(latest.seller_comment)
+        if fetch_status == "ok" and not description:
+            fetch_status = "not_found"
         signals = extract_condition_signals(
-            " ".join(part for part in (title, original_description, original_comment, description, seller_comment) if part),
-            lang=lang,
+            "\n".join(part for part in (latest.title, description, seller_comment) if part),
+            lang=languages_for_country(listing.country),
             source="listing_detail_lexicon",
-            title=title,
+            title=latest.title,
             description=description,
+            declared=detail.get("declared"),
         )
         signals["detail_fetched"] = True
-        signals["detail_fetch_status"] = "ok" if description else "not_found"
+        signals["detail_fetch_status"] = fetch_status
         listing.text_signals = signals
+        listing.risk_score, listing.needs_review = _risk(listing.photo_signals, signals)
 
-        if description != latest.description or seller_comment != latest.seller_comment or title != latest.title:
+        co2 = detail.get("co2_g_km")
+        if co2 is not None and listing.vehicle_id:
+            vehicle = db.get(Vehicle, listing.vehicle_id)
+            if vehicle is not None and vehicle.co2_g_km is None:
+                vehicle.co2_g_km = co2
+
+        if description != latest.description or seller_comment != latest.seller_comment:
+            now = datetime.now(timezone.utc)
             db.add(
                 ListingSnapshot(
                     listing_id=listing.id,
-                    scraped_at=datetime.now(timezone.utc),
+                    scraped_at=now,
                     price=latest.price,
                     currency=latest.currency,
                     mileage=latest.mileage,
-                    title=title,
+                    title=latest.title,
                     description=description,
                     seller_comment=seller_comment,
                     seller_type=latest.seller_type,
                     location=latest.location,
                     condition_signals=signals,
-                    raw_data={
-                        **(latest.raw_data or {}),
-                        "detail_enriched": True,
-                        "original_description": original_description,
-                        "original_seller_comment": original_comment,
-                        "description_language": lang,
-                    },
+                    raw_data={**(latest.raw_data or {}), "detail_enriched": True, "co2_g_km": co2},
                 )
             )
-            db.add(
-                ListingEvent(
-                    listing_id=listing.id,
-                    event_type=ListingEventType.DESCRIPTION_CHANGED,
-                    event_timestamp=datetime.now(timezone.utc),
-                    old_value={"title": latest.title, "description": latest.description},
-                    new_value={"title": title, "description": description},
+            # Leer la ficha por primera vez no es un cambio hecho por el vendedor.
+            if seller_text(latest.description):
+                db.add(
+                    ListingEvent(
+                        listing_id=listing.id,
+                        event_type=ListingEventType.DESCRIPTION_CHANGED,
+                        event_timestamp=now,
+                        old_value={"description": latest.description},
+                        new_value={"description": description},
+                    )
                 )
-            )
         db.commit()
         return {
             "listing_id": listing_id,
@@ -320,25 +348,50 @@ def enrich_listing_text(listing_id: int) -> dict:
         db.close()
 
 
+def pending_text_ids(db: Session, limit: int) -> list[int]:
+    """Anuncios vivos sin ficha leída por la versión actual del analizador."""
+    signals = Listing.text_signals
+    return list(
+        db.scalars(
+            select(Listing.id)
+            .where(
+                Listing.status.in_([ListingStatus.ACTIVE, ListingStatus.STALE]),
+                Listing.is_historical.is_(False),
+                or_(
+                    signals.is_(None),
+                    func.coalesce(signals["detail_fetched"].astext, "") != "true",
+                    func.coalesce(signals["analyzer_version"].astext, "") != ANALYZER_VERSION,
+                ),
+            )
+            # Primero los que más margen prometen: son los que urge confirmar.
+            .order_by(
+                (Listing.predicted_price_es - Listing.total_cost_es).desc().nullslast(),
+                Listing.last_seen_at.desc().nullslast(),
+            )
+            .limit(limit)
+        )
+    )
+
+
 @celery_app.task(name="text.enrich_pending")
-def enrich_pending_text(limit: int = 100) -> dict:
+def enrich_pending_text(limit: int = 300) -> dict:
     """Encola detalles aún no enriquecidos sin descargar toda la base."""
     db = SessionLocal()
     try:
-        listings = db.scalars(
-            select(Listing).where(
-                Listing.status.in_([ListingStatus.ACTIVE, ListingStatus.STALE]),
-                Listing.is_historical.is_(False),
-            ).limit(limit)
-        ).all()
-        queued = 0
-        for listing in listings:
-            if not listing.text_signals or not listing.text_signals.get("detail_fetched"):
-                enrich_listing_text.delay(listing.id)
-                queued += 1
-        return {"queued": queued}
+        ids = pending_text_ids(db, limit)
+        for listing_id in ids:
+            enrich_listing_text.delay(listing_id)
+        return {"queued": len(ids)}
     finally:
         db.close()
+
+
+def _photo_sample(urls: list[str]) -> list[str]:
+    """Reparte el cupo por toda la galería: las primeras fotos son solo exteriores."""
+    limit = settings.cv_max_images
+    if len(urls) <= limit:
+        return urls
+    return [urls[i * len(urls) // limit] for i in range(limit)]
 
 
 @celery_app.task(name="images.download")
@@ -365,7 +418,7 @@ def download_listing_images(listing_id: int) -> dict:
     if not urls:
         return {"listing_id": listing_id, "status": "no_images", "downloaded": 0, "failed": 0}
 
-    result = ensure_local_images(source, source_listing_id, urls)
+    result = ensure_local_images(source, source_listing_id, _photo_sample(urls))
     logger.info(
         "images.download: listing %s (%s) -> %s descargadas, %s fallidas",
         listing_id,
@@ -411,11 +464,11 @@ def analyze_listing_images(listing_id: int) -> dict:
     if not urls:
         return {"listing_id": listing_id, "status": "no_images", "analyzed": 0, "failed": 0}
 
-    local = ensure_local_images(source, source_listing_id, urls)
+    local = ensure_local_images(source, source_listing_id, _photo_sample(urls))
     paths_by_url = {image["url"]: image["local_path"] for image in local["images"]}
 
-    # Fase 3: pre-filtro de escena. Solo las fotos exteriores pasan al detector
-    # de daños; las interiores, motor y otras se guardan con la escena detectada.
+    # Exterior e interior tienen su propio detector; motor, documentos y otras
+    # fotos solo se guardan con la escena reconocida.
     damage_results: dict[str, PhotoAnalysisResult] = {}
     scene_results: dict[str, str] = {}
     skipped_scenes = 0
@@ -427,8 +480,9 @@ def analyze_listing_images(listing_id: int) -> dict:
             scene, _scene_prob = analyzer.classify_scene(image_path)
 
             if scene == "exterior":
-                # Solo exteriores → detector de daños
                 damage_results[url] = analyze_image_file(analyzer, image_path)
+            elif scene == "interior":
+                damage_results[url] = analyzer.classify_interior(image_path)
             else:
                 scene_results[url] = scene
                 skipped_scenes += 1
@@ -476,10 +530,11 @@ def analyze_listing_images(listing_id: int) -> dict:
             _upsert_analysis(url, f"escena_{scene}", 1.0)
 
         latest = _latest_snapshot(db, listing_id)
-        text_signals = latest.condition_signals if latest is not None else None
-        risk, needs_review = evaluate_damage_risk(photo_signals, text_signals)
-
         listing = db.get(Listing, listing_id)
+        text_signals = (listing.text_signals if listing is not None else None) or (
+            latest.condition_signals if latest is not None else None
+        )
+        risk, needs_review = evaluate_damage_risk(photo_signals, text_signals)
         if listing is not None:
             listing.photo_signals = photo_signals
             listing.risk_score = Decimal(str(risk))
@@ -487,7 +542,7 @@ def analyze_listing_images(listing_id: int) -> dict:
 
         db.commit()
         logger.info(
-            "images.analyze: listing %s -> %s fotos exterior, %s escenas saltadas, %s fallidas, damage=%s, needs_review=%s",
+            "images.analyze: listing %s -> %s fotos, %s escenas saltadas, %s fallidas, damage=%s, needs_review=%s",
             listing_id,
             len(analyses),
             skipped_scenes,
@@ -526,20 +581,23 @@ def analyze_pending_listings(limit: int = 50) -> dict:
     db = SessionLocal()
     try:
         candidates = db.scalars(
-            select(Listing)
+            select(Listing.id)
             .outerjoin(PhotoAnalysis, PhotoAnalysis.listing_id == Listing.id)
             .where(
                 Listing.status == ListingStatus.ACTIVE,
                 Listing.is_historical.is_(False),
                 PhotoAnalysis.id.is_(None),
+                # No gastar visión en coches ya descartados por el texto.
+                func.coalesce(Listing.text_signals["has_problem"].astext, "") != "true",
             )
+            .order_by(Listing.cross_border_margin.desc().nullslast(), Listing.id.desc())
             .limit(limit)
         ).all()
     finally:
         db.close()
 
-    for listing in candidates:
-        _enqueue_analyze(listing.id)
+    for listing_id in candidates:
+        _enqueue_analyze(listing_id)
     logger.info("images.analyze_pending: %s listings encolados", len(candidates))
     return {"status": "enqueued", "enqueued": len(candidates)}
 
@@ -575,28 +633,12 @@ def reanalyze_source_text(source: str = "coches_net", limit: int = 10000) -> dic
 
 @celery_app.task(name="score.bargains")
 def score_bargains() -> dict:
-    """Calcula `bargain_score` con el motor de valoración (Fase 6).
-
-    Entrena un modelo de regresión lineal multivariable con todos los listings
-    ACTIVE no históricos (año, km, combustible, cambio, marca, daños CV) y
-    predice el precio justo de cada uno.
-
-    bargain_score = (precio_predicho - precio_real) / precio_predicho.
-    Positivo → el coche está más barato de lo esperado → posible ganga.
-    """
-    started = time.monotonic()
+    """Valora todos los anuncios: modelos por país, europeo e importación."""
     db = SessionLocal()
     try:
         result = score_all(db)
         db.commit()
-        duration_ms = int((time.monotonic() - started) * 1000)
-        logger.info(
-            "score.bargains: %s puntuados, R²=%s (%s ms)",
-            result.get("scored"),
-            result.get("r2"),
-            duration_ms,
-        )
-        return {"duration_ms": duration_ms, **result}
+        return result
     except Exception:
         db.rollback()
         raise
@@ -604,113 +646,16 @@ def score_bargains() -> dict:
         db.close()
 
 
+# `score.bargains` ya calcula costes y márgenes en la misma pasada. Estos dos
+# nombres se mantienen para no romper disparos externos ya configurados.
 @celery_app.task(name="import.costs")
 def compute_import_costs() -> dict:
-    """Calcula el coste de importación a España para listings no-ES.
-
-    Para cada listing ACTIVE/STALE no histórico con país != ES: estima impuesto
-    de matriculación, transporte, ITV y gestoría, y guarda el total.
-    """
-    started = time.monotonic()
-    db = SessionLocal()
-    try:
-        listings = db.scalars(
-            select(Listing).where(
-                Listing.status.in_([ListingStatus.ACTIVE, ListingStatus.STALE]),
-                Listing.is_historical.is_(False),
-                Listing.country != "ES",
-            )
-        ).all()
-
-        computed = 0
-        for li in listings:
-            snap = db.scalar(
-                select(ListingSnapshot)
-                .where(ListingSnapshot.listing_id == li.id)
-                .order_by(ListingSnapshot.scraped_at.desc())
-                .limit(1)
-            )
-            if snap is None or snap.price is None:
-                continue
-
-            vehicle = db.get(Vehicle, li.vehicle_id) if li.vehicle_id else None
-            co2 = vehicle.co2_g_km if vehicle else None
-
-            estimate = estimate_for_listing(
-                source_country=li.country or "DE",
-                price_eur=float(snap.price),
-                co2_g_km=co2,
-            )
-
-            li.estimated_import_cost = estimate.total_import_cost
-            li.total_cost_es = float(snap.price) + estimate.total_import_cost
-            computed += 1
-
-        db.commit()
-        duration_ms = int((time.monotonic() - started) * 1000)
-        logger.info("import.costs: %s listings (%s ms)", computed, duration_ms)
-        return {"computed": computed, "duration_ms": duration_ms}
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        db.close()
+    return {"skipped": True, "reason": "included_in_score_bargains"}
 
 
 @celery_app.task(name="score.cross_border")
 def score_cross_border() -> dict:
-    """Fase 9: margen cross-border (chollo de importación) para listings EU.
-
-    Para cada listing ACTIVE no histórico con país != ES:
-      cross_border_margin = predicted_price_es - total_cost_es
-      cross_border_score  = cross_border_margin / predicted_price_es
-
-    `predicted_price_es` es lo que vale esa unidad en el mercado español (motor
-    ES); `total_cost_es` es precio + costes de importación. Un margen positivo
-    significa que traerlo a España es más barato que comprar una unidad
-    equivalente aquí → chollo de importación.
-
-    Para listings ES el margen es el propio `absolute_margin` (no aplica
-    importación) y no se marca como cross-border.
-    """
-    started = time.monotonic()
-    db = SessionLocal()
-    try:
-        # Limpia valores antiguos (fórmula anterior) de todos los listings.
-        all_listings = db.scalars(
-            select(Listing).where(
-                Listing.status.in_([ListingStatus.ACTIVE, ListingStatus.STALE]),
-                Listing.is_historical.is_(False),
-            )
-        ).all()
-        for li in all_listings:
-            li.cross_border_margin = None
-            li.cross_border_score = None
-
-        listings = [li for li in all_listings if li.country != "ES"]
-        scored = 0
-        for li in listings:
-            if not is_clean_deal(li.text_signals, li.photo_signals, li.needs_review):
-                continue
-            es = li.predicted_price_es
-            total = li.total_cost_es
-            if es is None or total is None or es == 0:
-                continue
-
-            cbm = es - total
-            li.cross_border_margin = round(cbm, 2)
-            li.cross_border_score = round(cbm / es, 6)
-            scored += 1
-
-        db.commit()
-        duration_ms = int((time.monotonic() - started) * 1000)
-        logger.info("score.cross_border: %s listings (%s ms)", scored, duration_ms)
-        return {"scored": scored, "duration_ms": duration_ms}
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        db.close()
+    return {"skipped": True, "reason": "included_in_score_bargains"}
 
 
 @celery_app.task(name="alerts.evaluate")
@@ -719,28 +664,32 @@ def evaluate_alerts_task() -> dict:
     started = time.monotonic()
     db = SessionLocal()
     try:
-        last_id = db.scalar(
-            select(func.max(Notification.id)).where(Notification.status.isnot(None))
-        )
-        last_id = last_id or 0
-        result = evaluate_alerts(db)
+        last_id = db.scalar(select(func.max(Notification.id))) or 0
+        result = EvalResult()
+        for user_key in db.scalars(select(AlertPreference.user_key)).all():
+            result += evaluate_alerts(db, user_key)
         emails_sent = 0
         emails_failed = 0
 
+        # SMTP tiene un único destinatario (`ALERT_EMAIL_TO`), el del usuario
+        # principal: los avisos de otras cuentas no deben llegar a ese buzón.
         if result.notified > 0:
-            pref = db.scalar(select(AlertPreference))
-            if pref is not None and pref.notify_email:
-                new_notifs = db.scalars(
-                    select(Notification)
-                    .where(Notification.id > last_id)
-                    .order_by(Notification.id.desc())
-                ).all()
-                for n in new_notifs:
-                    if send_deal_email(n.title, n.body or {}):
-                        n.status = NotificationStatus.SENT.value
-                        emails_sent += 1
-                    else:
-                        emails_failed += 1
+            new_notifs = db.scalars(
+                select(Notification)
+                .join(AlertPreference, AlertPreference.id == Notification.preference_id)
+                .where(
+                    Notification.id > last_id,
+                    AlertPreference.user_key == "me",
+                    AlertPreference.notify_email.is_(True),
+                )
+                .order_by(Notification.id.desc())
+            ).all()
+            for n in new_notifs:
+                if send_deal_email(n.title, n.body or {}):
+                    n.status = NotificationStatus.SENT.value
+                    emails_sent += 1
+                else:
+                    emails_failed += 1
 
         db.commit()
         duration_ms = int((time.monotonic() - started) * 1000)

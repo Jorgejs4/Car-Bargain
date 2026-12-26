@@ -2,6 +2,7 @@ import Link from "next/link";
 import type { ListingListItem } from "@/lib/api";
 import { DamageBadge, HistoricalBadge, ReviewBadge, StatusBadge } from "@/components/Badge";
 import { FavoriteButton } from "@/components/FavoriteButton";
+import { conditionLabel, hasSellerProblem, sellerProblems } from "@/lib/condition";
 
 function formatPrice(price: number | null, currency: string | null): string {
   if (price == null) return "—";
@@ -12,13 +13,7 @@ function formatPrice(price: number | null, currency: string | null): string {
 function canonicalTitle(listing: ListingListItem): string {
   const name = [listing.brand, listing.model].filter(Boolean).join(" ") || "Vehículo";
   const price = formatPrice(listing.price, listing.currency);
-  const problem = listing.text_signals?.has_problem === true || listing.condition_signals?.has_problem === true;
-  const condition = problem
-    ? "posible avería"
-    : listing.text_signals == null
-      ? "análisis pendiente"
-      : "sin avería detectada";
-  return `${name} · ${condition} · ${price}`;
+  return `${name} · ${conditionLabel(listing)} · ${price}`;
 }
 
 export function ListingCard({ listing, favorite = false }: { listing: ListingListItem; favorite?: boolean }) {
@@ -27,14 +22,8 @@ export function ListingCard({ listing, favorite = false }: { listing: ListingLis
     (listing.photo_signals?.has_visible_damage as boolean | undefined) ??
     false;
   const analyzedImages = (listing.photo_signals?.analyzed_images as number | undefined) ?? 0;
-  const textSignals = listing.text_signals;
-  const snapshotSignals = listing.condition_signals;
-  const hasTextProblem = textSignals?.has_problem === true
-    || snapshotSignals?.has_problem === true
-    || ["has_accident", "has_engine_issue", "has_mechanical_issue", "has_gearbox_issue", "has_paper_issue", "not_running"].some((key) => snapshotSignals?.[key] === true);
-  const textProblems = (textSignals?.problem_types as string[] | undefined)
-    ?? (snapshotSignals?.problem_types as string[] | undefined)
-    ?? [];
+  const hasTextProblem = hasSellerProblem(listing);
+  const textProblems = sellerProblems(listing);
 
   return (
     <div className="group relative flex flex-col rounded-xl border border-neutral-200 bg-white p-4 transition-colors hover:border-blue-400 dark:border-neutral-800 dark:bg-neutral-900">

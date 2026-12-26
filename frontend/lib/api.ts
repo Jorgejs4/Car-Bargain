@@ -114,7 +114,43 @@ export interface ListingDetail extends ListingListItem {
   events: ListingEventRead[];
   photo_analyses: PhotoAnalysisRead[];
   import_breakdown: ImportBreakdown | null;
+  market_analysis: MarketAnalysis | null;
   market: MarketStats | null;
+}
+
+export interface MarketValue {
+  value: number;
+  comparables: number;
+  confidence: "high" | "medium";
+  countries: number;
+}
+
+export interface ImportDestination {
+  country: string;
+  sale_value: number;
+  comparables: number;
+  confidence: "high" | "medium";
+  /** false: impuestos del país sin modelar; no hay coste ni margen. */
+  costs_known: boolean;
+  import_cost: number | null;
+  total_cost: number | null;
+  margin: number | null;
+  roi: number | null;
+}
+
+export type MarketWarning = "suspicious_price" | "auction" | "new_vehicle_vat" | "unknown_co2";
+
+export interface MarketAnalysis {
+  excluded: "problem" | null;
+  markets: Record<string, MarketValue>;
+  europe: MarketValue | null;
+  /** Países de más barato a más caro. */
+  cheapest: string[];
+  own_value: number | null;
+  own_basis: "local" | "europe" | null;
+  repair: { cost: number; damages: string[] };
+  destinations: ImportDestination[];
+  warnings: MarketWarning[];
 }
 
 export interface ImportBreakdown {
@@ -201,8 +237,11 @@ const CANONICAL_API_BASE_URL =
 // El backend público no lleva el sufijo `/api`: las rutas lo añaden abajo.
 // Se mantiene fijo para evitar que una variable de Vercel mal formada
 // convierta `/api/v1/listings` en una ruta 404.
-const PUBLIC_API_BASE_URL = CANONICAL_API_BASE_URL;
-const SERVER_API_BASE_URL = CANONICAL_API_BASE_URL;
+// Solo `next dev` puede apuntar a otra API, para probar sin tocar producción.
+const LOCAL_API_BASE_URL =
+  process.env.NODE_ENV === "development" ? process.env.NEXT_PUBLIC_API_URL : undefined;
+const PUBLIC_API_BASE_URL = LOCAL_API_BASE_URL || CANONICAL_API_BASE_URL;
+const SERVER_API_BASE_URL = PUBLIC_API_BASE_URL;
 const normalizeApiBaseUrl = (value: string) =>
   /^https?:\/\//i.test(value) ? value : `https://${value}`;
 export const API_BASE_URL =

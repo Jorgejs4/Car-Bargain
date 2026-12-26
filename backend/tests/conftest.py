@@ -10,6 +10,9 @@ os.environ["DATABASE_URL"] = os.environ.get(
     ),
 )
 
+# La clave del .env del desarrollador no debe romper los tests.
+os.environ["INTERNAL_API_KEY"] = "dev-internal-key-change-me"
+
 import app.models  # noqa: F401  # registra los modelos en Base.metadata
 import pytest
 from app.db.base import Base

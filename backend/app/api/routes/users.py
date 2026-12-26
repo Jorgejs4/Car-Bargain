@@ -74,12 +74,15 @@ def update_preferences(
     "/me/preferences/evaluate",
     summary="Evalúa los listings activos contra las preferencias y genera notificaciones",
 )
-def trigger_evaluation(db: Session = Depends(get_db)) -> dict:
+def trigger_evaluation(
+    db: Session = Depends(get_db), user_key: str = Depends(get_user_key)
+) -> dict:
     last_id = db.scalar(select(func.max(Notification.id))) or 0
-    result = evaluate_alerts(db)
+    result = evaluate_alerts(db, user_key)
     emails_sent = 0
+    # El buzón SMTP (`ALERT_EMAIL_TO`) es solo el del usuario principal.
     pref = db.scalar(select(AlertPreference).where(AlertPreference.user_key == "me"))
-    if pref is not None and pref.notify_email and result.notified:
+    if user_key == "me" and pref is not None and pref.notify_email and result.notified:
         notifications = db.scalars(
             select(Notification)
             .where(Notification.id > last_id)

@@ -3,7 +3,8 @@ name: Mantenimiento análisis
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/15 * * * *"
+    # Cuatro veces al día: más a menudo Neon no llega a apagarse.
+    - cron: "10 0,6,12,18 * * *"
 
 jobs:
   maintenance:
@@ -18,7 +19,7 @@ jobs:
           set -euo pipefail
           test -n "$API_URL"
           test -n "$INTERNAL_KEY"
-          for task in status images text; do
+          for task in text images; do
             curl --location --fail-with-body --silent --show-error \
               -X POST "$API_URL/internal/maintenance/$task" \
               -H "X-Internal-Key: $INTERNAL_KEY"

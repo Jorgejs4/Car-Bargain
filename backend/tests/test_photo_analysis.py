@@ -96,3 +96,23 @@ def test_text_contradiction_marks_review(monkeypatch) -> None:
 
     assert needs_review is True
     assert risk == 0.5  # 0.2 has_accident + 0.3 tolerancia
+
+
+def test_interior_is_reported_apart_from_bodywork() -> None:
+    signals = aggregate_photo_signals(
+        [_result("sin daños", 0.9), _result("interior correcto", 0.8), _result("tapicería dañada", 0.9)]
+    )
+    assert signals["has_visible_damage"] is False
+    assert signals["damage_types"] == []
+    assert signals["has_interior_damage"] is True
+    assert signals["interior_damage_types"] == ["tapicería dañada"]
+
+
+def test_interior_without_photos_is_unknown() -> None:
+    assert aggregate_photo_signals([_result("sin daños", 0.9)])["has_interior_damage"] is None
+
+
+def test_interior_wear_needs_two_photos() -> None:
+    worn = _result("interior desgastado", 0.9)
+    assert aggregate_photo_signals([worn])["interior_damage_types"] == []
+    assert aggregate_photo_signals([worn, worn])["interior_damage_types"] == ["interior desgastado"]

@@ -1,289 +1,458 @@
-"""Motor de valoración dual por comparables jerárquicos (Fase 6 v6).
+"""Motor de valoración: un modelo local por país y un modelo europeo.
 
-El usuario detectó que las predicciones anteriores eran irreales: mezclaban
-los mercados ES y EU en un único modelo y la regresión lineal global producía
-precios sin relación con la media real de los anuncios.
+Cada anuncio se valora por comparación con coches equivalentes, como haría un
+tasador, llevando el precio de cada comparable al año, kilometraje y potencia
+del coche que se valora:
 
-Esta versión NO usa regresión global. Entrena **dos motores por comparables**:
+- **Modelo local** (uno por país): solo comparables de ese país. Responde a
+  "¿por cuánto se vende este coche allí?".
+- **Modelo europeo**: comparables de todos los países, dando el mismo peso a
+  cada país para que el que más anuncios tiene no domine el resultado.
 
-  - Motor Español (es): entrenado solo con listings ES.
-  - Motor Europeo (eu): entrenado solo con listings NO-ES (NL, DE, FR, IT…).
+De los modelos locales sale también en qué países está más barato el coche y
+cuánto dejaría importarlo a cada destino.
 
-Cada listing obtiene dos valoraciones:
+Reglas:
 
-  - `predicted_price_es`: lo que vale esa unidad en el mercado español.
-  - `predicted_price_eu`:  lo que vale esa unidad en el mercado europeo.
-
-Para cada listing se usa el motor de SU mercado:
-
-  - listing ES → `bargain_score`/`absolute_margin` con el motor español.
-  - listing EU → `bargain_score`/`absolute_margin` con el motor europeo.
-
-El margen cross-border (chollo de importación) = valor en España
-(`predicted_price_es`) menos el coste total de traerlo a España
-(`total_cost_es` = precio + costes de importación). Solo se muestra para
-listings no-ES y con comparables en el mercado español (confianza media+).
-
-Confianza por motor (jerárquica, igual que un tasador):
-  alta:   mismo brand+model, edad ±2 años → mediana
-  sin:    sin comparables estrictos → `None` (la UI muestra "sin valoración").
-
-Solo se usan señales textuales del anuncio para separar unidades con averías.
-El CV no participa en la valoración. Solo se publican márgenes con dos
-comparables estrictos como mínimo.
+- Los coches con averías o problemas graves no se valoran ni sirven de
+  comparables (`has_problem`).
+- Los desperfectos (texto o fotos) se descuentan como coste de reparación.
+- Sin comparables suficientes no se da valor: nunca se inventa un precio.
+- Los valores son precios de *anuncio*, no de venta cerrada.
 """
 
 import logging
-from datetime import datetime, timezone
+import math
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from statistics import median
 
-import numpy as np
-from sqlalchemy import select
+from sqlalchemy import Text, cast, func, select, update
 from sqlalchemy.orm import Session
 
+from app.engines.import_costs import estimate_import, supported_destinations
+from app.engines.repairs import RepairEstimate, estimate_repairs
 from app.models import Listing, ListingSnapshot, ListingStatus, Vehicle
+from app.services.deal_filters import is_clean_deal
+from app.services.normalization import normalize_identity
 
 logger = logging.getLogger(__name__)
 
+MODEL_VERSION = "market-v1"
+
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
-CONFIDENCE_NONE = "none"
 
-_CURRENT_YEAR = 2026
-_YEAR_RATE = 0.07          # ~7% de depreciación por año
-_KM_RATE_PER_10K = 0.03    # ~3% del precio por cada 10.000 km de más
+MIN_COMPARABLES = 3
+_HIGH_CONFIDENCE_COMPARABLES = 5
+
+# Ajustados sobre la mitad de 3.546 anuncios reales (agosto de 2026) y
+# comprobados sobre la otra mitad.
+_YEAR_RATE = 0.07  # valor por año de diferencia
+_KM_RATE_PER_10K = 0.03  # valor por cada 10.000 km de diferencia
+_POWER_ELASTICITY = 0.4
+
+# Por debajo de esto suele ser un precio de relleno ("500 €", "a consultar").
+_MIN_REAL_PRICE = 800.0
+# Un precio muy inferior al de mercado suele esconder un dato falso o un
+# problema no contado: se muestra para revisar, no como oportunidad.
+_SUSPICIOUS_RATIO = 0.45
+# Con menos km un coche cuenta como nuevo a efectos de IVA intracomunitario y
+# el impuesto se paga en destino: el margen calculado aquí no sería válido.
+_NEW_VEHICLE_MAX_KM = 6000
 
 
-def _median(values: list[float]) -> float:
-    if not values:
-        return 0.0
-    s = sorted(values)
-    n = len(s)
-    return s[n // 2] if n % 2 == 1 else (s[n // 2 - 1] + s[n // 2]) / 2.0
+@dataclass(frozen=True, slots=True)
+class MarketRow:
+    """Un anuncio con lo justo para valorarlo."""
+
+    listing_id: int
+    country: str
+    price: float
+    brand: str
+    model: str
+    year: int
+    km: int | None = None
+    fuel: str | None = None
+    transmission: str | None = None
+    power_kw: float | None = None
+    co2_g_km: float | None = None
+    has_problem: bool = False
+    auction: bool = False  # el precio es una puja, no lo que costará el coche
+    clean: bool = False
+    repair: RepairEstimate = field(default_factory=RepairEstimate)
 
 
-def _key(value: str | None) -> str:
-    return (value or "").strip().lower()
+@dataclass(frozen=True, slots=True)
+class Valuation:
+    value: float
+    comparables: int
+    confidence: str
+    countries: int = 1
+
+    def as_dict(self) -> dict:
+        return {
+            "value": round(self.value, 2),
+            "comparables": self.comparables,
+            "confidence": self.confidence,
+            "countries": self.countries,
+        }
 
 
-class ComparablesValuation:
-    """Valora por comparables jerárquicos de UN mercado; devuelve (precio, confianza)."""
+def _weighted_median(values: list[tuple[float, float]]) -> float:
+    ordered = sorted(values)
+    half = sum(weight for _, weight in ordered) / 2
+    acc = 0.0
+    for value, weight in ordered:
+        acc += weight
+        if acc >= half:
+            return value
+    return ordered[-1][0]
 
-    def __init__(self) -> None:
-        self.rows: list[dict] = []
-        self.trained_at: datetime | None = None
 
-    def fit(self, rows: list[dict]) -> bool:
-        if len(rows) < 3:
-            logger.warning("ComparablesValuation.fit: solo %d filas", len(rows))
-            return False
-        self.rows = rows
-        self.trained_at = datetime.now(timezone.utc)
-        return True
+def _conflict(a: str | None, b: str | None) -> bool:
+    """True solo si ambos datos se conocen y son distintos."""
+    return bool(a and b and a != b)
 
-    def _candidates(
-        self,
-        my_id: int,
-        brand: str | None,
-        model: str | None,
-        year: int,
-        *,
-        same_model: bool = True,
-        age_window: int | None = 2,
-    ) -> list[dict]:
-        out: list[dict] = []
-        for r in self.rows:
-            if r["listing_id"] == my_id:
+
+def _car_key(row: MarketRow) -> tuple:
+    """Identifica el coche físico: las cadenas repiten el anuncio en cada ciudad."""
+    if not row.km:
+        return (row.listing_id,)
+    return (row.country, row.year, row.km, row.price)
+
+
+def _is_comparable(row: MarketRow, other: MarketRow, *, strict: bool) -> bool:
+    if other.listing_id == row.listing_id or _car_key(other) == _car_key(row):
+        return False
+    # Sin conocer el combustible no se compara: un híbrido enchufable sin
+    # etiquetar parecía una ganga frente a los de gasolina, o al revés.
+    if not row.fuel or row.fuel != other.fuel:
+        return False
+    if abs(other.year - row.year) > (2 if strict else 3):
+        return False
+    if row.power_kw and other.power_kw:
+        low, high = (0.8, 1.25) if strict else (0.65, 1.55)
+        return low <= other.power_kw / row.power_kw <= high
+    return True
+
+
+def _adjusted_price(row: MarketRow, other: MarketRow) -> float:
+    """Precio del comparable llevado al año, km y potencia del coche valorado."""
+    price = other.price * math.exp(_YEAR_RATE * (row.year - other.year))
+    if row.km and other.km:
+        diff = max(-10.0, min(10.0, (row.km - other.km) / 10_000))
+        price *= math.exp(-_KM_RATE_PER_10K * diff)
+    if row.power_kw and other.power_kw:
+        price *= (row.power_kw / other.power_kw) ** _POWER_ELASTICITY
+    return price
+
+
+def _similarity(row: MarketRow, other: MarketRow) -> float:
+    weight = 1 / (1 + abs(other.year - row.year))
+    if row.km and other.km:
+        weight /= 1 + abs(row.km - other.km) / 50_000
+    if _conflict(row.transmission, other.transmission):
+        weight *= 0.5
+    return weight
+
+
+class MarketModels:
+    """Los modelos locales y el europeo, construidos sobre los mismos anuncios."""
+
+    def __init__(self, rows: list[MarketRow]) -> None:
+        self._pool: dict[tuple[str, str], list[MarketRow]] = defaultdict(list)
+        seen: set[tuple] = set()
+        for row in rows:
+            if row.has_problem or row.auction or row.price < _MIN_REAL_PRICE or not row.year:
                 continue
-            if _key(r.get("brand")) != brand:
+            key = (row.brand, row.model, *_car_key(row))
+            if key not in seen:
+                seen.add(key)
+                self._pool[row.brand, row.model].append(row)
+
+    def _value(self, row: MarketRow, pool: list[MarketRow], *, per_country: bool) -> Valuation | None:
+        if not row.year:
+            return None
+        for strict in (True, False):
+            comps = [other for other in pool if _is_comparable(row, other, strict=strict)]
+            if len(comps) < MIN_COMPARABLES:
                 continue
-            if same_model and _key(r.get("model")) != model:
-                continue
-            if age_window is not None:
-                r_year = r.get("year") or 0
-                if not r_year or abs(r_year - year) > age_window:
-                    continue
-            signals = r.get("text_signals") or {}
-            if signals.get("has_problem") is True:
-                continue
-            out.append(r)
-        return out
+            by_country = Counter(other.country for other in comps)
+            value = _weighted_median(
+                [
+                    (
+                        _adjusted_price(row, other),
+                        _similarity(row, other) / (by_country[other.country] if per_country else 1),
+                    )
+                    for other in comps
+                ]
+            )
+            high = strict and len(comps) >= _HIGH_CONFIDENCE_COMPARABLES
+            return Valuation(
+                value=value,
+                comparables=len(comps),
+                confidence=CONFIDENCE_HIGH if high else CONFIDENCE_MEDIUM,
+                countries=len(by_country),
+            )
+        return None
 
-    def predict(self, row: dict) -> tuple[float | None, str]:
-        if not self.rows:
-            return None, CONFIDENCE_NONE
+    def local(self, row: MarketRow) -> dict[str, Valuation]:
+        """Valor del coche en cada país que tenga comparables suficientes."""
+        by_country: dict[str, list[MarketRow]] = defaultdict(list)
+        for other in self._pool.get((row.brand, row.model), []):
+            by_country[other.country].append(other)
+        values = {
+            country: self._value(row, pool, per_country=False) for country, pool in by_country.items()
+        }
+        return {country: value for country, value in values.items() if value is not None}
 
-        my_id = row["listing_id"]
-        brand = _key(row.get("brand"))
-        model = _key(row.get("model"))
-        year = row.get("year") or 0
-
-        comps = self._candidates(my_id, brand, model, year)
-        if len(comps) < 2:
-            return None, CONFIDENCE_NONE
-        return self._adjusted_median(comps, row), CONFIDENCE_HIGH
-
-    def _adjusted_median(self, comps: list[dict], row: dict) -> float:
-        base = _median([c["price"] for c in comps])
-        ref_year = _median([c["year"] for c in comps if c["year"]]) or (row.get("year") or 0)
-        ref_km = _median([c["km"] for c in comps if c["km"]]) or (row.get("km") or 0)
-        year = row.get("year") or 0
-        km = row.get("km") or 0
-
-        price = base
-        if ref_year and year:
-            price *= 1.0 + _YEAR_RATE * (year - ref_year)
-        if ref_km and km:
-            price *= 1.0 - _KM_RATE_PER_10K * ((km - ref_km) / 10000.0)
-        return max(500.0, price)
+    def european(self, row: MarketRow) -> Valuation | None:
+        """Valor europeo; exige al menos dos países para no ser un modelo local."""
+        value = self._value(row, self._pool.get((row.brand, row.model), []), per_country=True)
+        return value if value is not None and value.countries >= 2 else None
 
 
-class DualMarketValuation:
-    """Dos motores: español y europeo (excluye España)."""
+def analyze(row: MarketRow, models: MarketModels) -> dict:
+    """Análisis completo de un anuncio, listo para guardar como JSON."""
+    analysis: dict = {
+        "version": MODEL_VERSION,
+        "excluded": "problem" if row.has_problem else None,
+        "markets": {},
+        "europe": None,
+        "cheapest": [],
+        "own_value": None,
+        "own_basis": None,
+        "repair": row.repair.as_dict(),
+        "destinations": [],
+        "warnings": [],
+    }
+    if row.has_problem:
+        return analysis
 
-    def __init__(self) -> None:
-        self.es: ComparablesValuation = ComparablesValuation()
-        self.eu: ComparablesValuation = ComparablesValuation()
+    markets = models.local(row)
+    europe = models.european(row)
+    analysis["markets"] = {country: value.as_dict() for country, value in sorted(markets.items())}
+    analysis["europe"] = europe.as_dict() if europe else None
+    analysis["cheapest"] = sorted(markets, key=lambda country: markets[country].value)
 
-    def fit(self, rows: list[dict]) -> bool:
-        es_rows = [r for r in rows if _key(r.get("country")) == "es"]
-        eu_rows = [r for r in rows if _key(r.get("country")) != "es"]
-        es_ok = self.es.fit(es_rows)
-        eu_ok = self.eu.fit(eu_rows)
-        logger.info(
-            "DualMarketValuation.fit: es=%d(%s) eu=%d(%s)",
-            len(es_rows), "ok" if es_ok else "insuficiente",
-            len(eu_rows), "ok" if eu_ok else "insuficiente",
-        )
-        return es_ok or eu_ok
+    own = markets.get(row.country) or europe
+    if own is not None:
+        analysis["own_value"] = round(max(own.value - row.repair.cost, 0.0), 2)
+        analysis["own_basis"] = "local" if row.country in markets else "europe"
+
+    reference = own or next(iter(markets.values()), None)
+    if row.price < _MIN_REAL_PRICE or (
+        reference is not None and row.price < reference.value * _SUSPICIOUS_RATIO
+    ):
+        analysis["warnings"].append("suspicious_price")
+    if row.auction:
+        analysis["warnings"].append("auction")
+    if row.km is not None and row.km <= _NEW_VEHICLE_MAX_KM:
+        analysis["warnings"].append("new_vehicle_vat")
+    if row.country != "ES" and row.co2_g_km is None and row.fuel != "electric":
+        analysis["warnings"].append("unknown_co2")
+
+    for country, market in markets.items():
+        if country == row.country:
+            continue
+        sale_value = market.value - row.repair.cost
+        destination = {
+            "country": country,
+            "sale_value": round(sale_value, 2),
+            "comparables": market.comparables,
+            "confidence": market.confidence,
+            "costs_known": country in supported_destinations(),
+            "import_cost": None,
+            "total_cost": None,
+            "margin": None,
+            "roi": None,
+        }
+        if destination["costs_known"]:
+            estimate = estimate_import(
+                source_country=row.country,
+                target_country=country,
+                price_eur=row.price,
+                co2_g_km=row.co2_g_km,
+                fuel=row.fuel,
+            )
+            total = row.price + estimate.total_import_cost
+            destination.update(
+                import_cost=estimate.total_import_cost,
+                total_cost=round(total, 2),
+                margin=round(sale_value - total, 2),
+                roi=round((sale_value - total) / total, 4),
+            )
+        analysis["destinations"].append(destination)
+    # Primero los destinos con margen calculado, de mejor a peor.
+    analysis["destinations"].sort(
+        key=lambda d: (d["margin"] is None, -(d["margin"] or 0), -d["sale_value"])
+    )
+    return analysis
 
 
-_model: DualMarketValuation | None = None
+# "Subasta" en los idiomas de los portales (expresión regular de PostgreSQL).
+_AUCTION_PATTERN = r"\m(auction|veiling|subasta|asta|ench[eè]res?|versteigerung|auktion)\M"
+_OWN_FIELDS = ("year", "fuel", "transmission", "power_kw", "co2_g_km")
 
 
-def get_model() -> DualMarketValuation:
-    global _model
-    if _model is None:
-        _model = DualMarketValuation()
-    return _model
+def fetch_market_rows(session: Session) -> list[MarketRow]:
+    """Anuncios vivos con su último precio, en una sola consulta.
 
-
-def fetch_training_rows(session: Session) -> list[dict]:
-    """Filas de entrenamiento: ACTIVE + STALE (no históricos) con snapshot.
-
-    STALE son anuncios recientes que llevan >6h sin verse; su último precio
-    sigue siendo un dato real del mercado, así que sirven para entrenar.
+    Solo pide las columnas que usa el modelo. La versión anterior descargaba
+    dos registros completos (con su JSON) por anuncio en cada ejecución.
     """
-    listings = session.scalars(
-        select(Listing).where(
+    raw = ListingSnapshot.raw_data
+    latest = (
+        select(
+            ListingSnapshot.listing_id,
+            ListingSnapshot.price,
+            ListingSnapshot.mileage,
+            ListingSnapshot.title.op("~*")(_AUCTION_PATTERN).label("auction"),
+            *(raw[name].astext.label(name) for name in _OWN_FIELDS),
+        )
+        .distinct(ListingSnapshot.listing_id)
+        .order_by(
+            ListingSnapshot.listing_id,
+            ListingSnapshot.scraped_at.desc(),
+            ListingSnapshot.id.desc(),
+        )
+        .subquery()
+    )
+    text = Listing.text_signals
+    query = (
+        select(
+            Listing.id,
+            Listing.country,
+            Listing.needs_review,
+            Listing.photo_signals,
+            text["has_problem"].astext.label("has_problem"),
+            text["deal_eligible"].astext.label("deal_eligible"),
+            text["cosmetic_types"].label("cosmetic_types"),
+            latest.c.price,
+            latest.c.mileage,
+            latest.c.auction,
+            Vehicle.brand,
+            Vehicle.model,
+            # Los datos del propio anuncio mandan: el vehículo emparejado puede
+            # ser de un año más o menos.
+            *(
+                func.coalesce(latest.c[name], cast(getattr(Vehicle, name), Text)).label(name)
+                for name in _OWN_FIELDS
+            ),
+        )
+        .join(latest, latest.c.listing_id == Listing.id)
+        .join(Vehicle, Vehicle.id == Listing.vehicle_id)
+        .where(
             Listing.status.in_([ListingStatus.ACTIVE, ListingStatus.STALE]),
             Listing.is_historical.is_(False),
+            latest.c.price.is_not(None),
         )
-    ).all()
-    rows: list[dict] = []
-    for li in listings:
-        snap = session.scalar(
-            select(ListingSnapshot)
-            .where(ListingSnapshot.listing_id == li.id)
-            .order_by(ListingSnapshot.scraped_at.desc())
-            .limit(1)
+    )
+    rows = []
+    for r in session.execute(query):
+        identity = normalize_identity(brand=r.brand, model=r.model)
+        rows.append(
+            MarketRow(
+                listing_id=r.id,
+                country=(r.country or "").upper(),
+                price=float(r.price),
+                brand=identity["brand"] or "",
+                model=identity["model"] or "",
+                year=int(r.year or 0),
+                km=r.mileage,
+                fuel=r.fuel,
+                transmission=r.transmission,
+                power_kw=float(r.power_kw) if r.power_kw else None,
+                co2_g_km=float(r.co2_g_km) if r.co2_g_km else None,
+                has_problem=r.has_problem == "true",
+                auction=bool(r.auction),
+                clean=is_clean_deal(
+                    {"deal_eligible": r.deal_eligible == "true"}, r.photo_signals, r.needs_review
+                ),
+                repair=estimate_repairs(r.cosmetic_types, r.photo_signals),
+            )
         )
-        if snap is None or snap.price is None:
-            continue
-        vehicle = session.get(Vehicle, li.vehicle_id) if li.vehicle_id else None
-        rows.append({
-            "listing_id": li.id,
-            "country": li.country,
-            "price": float(snap.price),
-            "km": float(snap.mileage) if snap.mileage else 0.0,
-            "year": vehicle.year if vehicle and vehicle.year else 0,
-            "fuel": vehicle.fuel if vehicle else None,
-            "transmission": vehicle.transmission if vehicle else None,
-            "brand": vehicle.brand if vehicle else None,
-            "model": vehicle.model if vehicle else None,
-            "text_signals": li.text_signals,
-        })
     return rows
 
 
-def _r2_score(y_true: np.ndarray, y_pred: np.ndarray) -> float:
-    ss_res = float(np.sum((y_true - y_pred) ** 2))
-    ss_tot = float(np.sum((y_true - np.mean(y_true)) ** 2))
-    return 0.0 if ss_tot == 0 else 1.0 - ss_res / ss_tot
+def _listing_values(row: MarketRow, analysis: dict) -> dict:
+    """Columnas de `listings` derivadas del análisis (las usan filtros y orden)."""
+    own = analysis["own_value"]
+    trusted = not {"suspicious_price", "auction"} & set(analysis["warnings"])
+    spain = analysis["markets"].get("ES")
+    to_spain = next((d for d in analysis["destinations"] if d["country"] == "ES"), None)
+
+    import_cost = total_cost = None
+    if row.country != "ES" and not row.has_problem:
+        estimate = estimate_import(
+            source_country=row.country,
+            target_country="ES",
+            price_eur=row.price,
+            co2_g_km=row.co2_g_km,
+            fuel=row.fuel,
+        )
+        import_cost = estimate.total_import_cost
+        total_cost = round(row.price + import_cost, 2)
+
+    margin = score = None
+    publishable = row.clean and trusted and "new_vehicle_vat" not in analysis["warnings"]
+    if to_spain is not None and publishable:
+        margin = to_spain["margin"]
+        score = round(margin / to_spain["sale_value"], 6) if to_spain["sale_value"] > 0 else None
+
+    has_own = bool(own) and trusted
+    return {
+        "id": row.listing_id,
+        "predicted_price": own,
+        "absolute_margin": round(own - row.price, 2) if has_own else None,
+        "bargain_score": round((own - row.price) / own, 6) if has_own else None,
+        "predicted_price_es": (
+            round(max(spain["value"] - row.repair.cost, 0.0), 2) if spain else None
+        ),
+        "estimated_import_cost": import_cost,
+        "total_cost_es": total_cost,
+        "cross_border_margin": margin,
+        "cross_border_score": score,
+        "market_analysis": analysis,
+    }
 
 
 def score_all(session: Session) -> dict:
-    """Valora listings con dos motores (ES y EU). Margen solo con confianza alta/media."""
-    import time
-
+    """Valora todos los anuncios vivos. El commit lo decide el llamador."""
     started = time.monotonic()
-    rows = fetch_training_rows(session)
-    model = get_model()
-    trained = model.fit(rows)
-    if not trained:
-        return {"trained": False, "scored": 0, "r2": None, "mape": None, "duration_ms": 0}
+    rows = fetch_market_rows(session)
+    models = MarketModels(rows)
 
-    scored = 0
-    high = medium = none = 0
-    y_eval: list[float] = []
-    p_eval: list[float] = []
-
+    values: list[dict] = []
+    errors: dict[str, list[float]] = defaultdict(list)
     for row in rows:
-        listing = session.get(Listing, row["listing_id"])
-        if listing is None:
-            continue
-        is_es = _key(row.get("country")) == "es"
-        own = model.es if is_es else model.eu
+        analysis = analyze(row, models)
+        values.append(_listing_values(row, analysis))
+        # Cada coche se predice sin usar su propio anuncio: el error es honesto.
+        local = analysis["markets"].get(row.country)
+        if local and row.price >= _MIN_REAL_PRICE:
+            errors[row.country].append(abs(local["value"] - row.price) / row.price)
+        if analysis["europe"] and row.price >= _MIN_REAL_PRICE:
+            errors["EUROPE"].append(abs(analysis["europe"]["value"] - row.price) / row.price)
 
-        predicted, confidence = own.predict(row)
-        if predicted is None or confidence == CONFIDENCE_NONE:
-            listing.predicted_price = None
-            listing.bargain_score = None
-            listing.absolute_margin = None
-            none += 1
-        else:
-            if (row.get("text_signals") or {}).get("has_problem") is True:
-                predicted *= 0.85
-            actual = row["price"]
-            listing.predicted_price = round(predicted, 2)
-            listing.bargain_score = round((predicted - actual) / predicted, 6)
-            listing.absolute_margin = round(predicted - actual, 2)
-            scored += 1
-            y_eval.append(actual)
-            p_eval.append(predicted)
-            if confidence == CONFIDENCE_HIGH:
-                high += 1
-            else:
-                medium += 1
+    if values:
+        session.execute(update(Listing), values)
+        session.expire_all()
 
-        # Valor en mercado español (para chollos de importación).
-        es_pred, es_conf = model.es.predict(row)
-        if es_pred is None or es_conf == CONFIDENCE_NONE:
-            listing.predicted_price_es = None
-        else:
-            if (row.get("text_signals") or {}).get("has_problem") is True:
-                es_pred *= 0.85
-            listing.predicted_price_es = round(es_pred, 2)
-
-    y = np.array(y_eval)
-    y_pred = np.array(p_eval)
-    r2 = _r2_score(y, y_pred) if len(y) else None
-    mape = float(np.mean(np.abs(y_pred - y) / np.maximum(y, 1.0))) if len(y) else None
-
-    duration_ms = int((time.monotonic() - started) * 1000)
-    logger.info(
-        "score_all: %d con margen (alta=%d media=%d), %d sin valoración, R²=%s MAPE=%s (%d ms)",
-        scored, high, medium, none,
-        f"{r2:.3f}" if r2 is not None else "n/a",
-        f"{mape*100:.1f}%" if mape is not None else "n/a",
-        duration_ms,
-    )
-    return {
-        "trained": True,
-        "scored": scored,
-        "high_confidence": high,
-        "medium_confidence": medium,
-        "no_confidence": none,
-        "r2": round(r2, 4) if r2 is not None else None,
-        "mape": round(mape, 4) if mape is not None else None,
-        "duration_ms": duration_ms,
+    result = {
+        "trained": bool(rows),
+        "listings": len(rows),
+        "scored": sum(v["predicted_price"] is not None for v in values),
+        "excluded": sum(row.has_problem for row in rows),
+        "opportunities": sum((v["cross_border_margin"] or 0) > 0 for v in values),
+        "median_error": {
+            market: {"error": round(median(errs), 4), "n": len(errs)}
+            for market, errs in sorted(errors.items())
+        },
+        "version": MODEL_VERSION,
+        "duration_ms": int((time.monotonic() - started) * 1000),
     }
+    logger.info("score_all: %s", result)
+    return result

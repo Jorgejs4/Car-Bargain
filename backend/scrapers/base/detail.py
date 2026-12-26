@@ -36,6 +36,25 @@ _SELLER_COMMENT_RE = re.compile(
 )
 
 
+# Texto SEO del portal, no del vendedor. Tomarlo por una descripción hacía pasar
+# por "revisados y sin averías" anuncios cuyo comentario nunca se había leído.
+_PORTAL_BOILERPLATE_RE = re.compile(
+    r"el mayor mercado de (?:automoción|coches)|"
+    r"las mejores ofertas de .{0,60} en coches\.net|"
+    r"disponible en .{0,80} por [\d.]+\s*€",
+    re.IGNORECASE,
+)
+
+
+def is_portal_boilerplate(text: str | None) -> bool:
+    return bool(text and _PORTAL_BOILERPLATE_RE.search(text))
+
+
+def seller_text(text: str | None) -> str | None:
+    """El texto si es del vendedor; `None` si está vacío o es del portal."""
+    return None if not text or is_portal_boilerplate(text) else text
+
+
 def _clean(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
@@ -164,10 +183,65 @@ def _walk_seller_comment(value: Any) -> str | None:
     return max(candidates, key=len, default=None)
 
 
-def extract_detail_text(raw_html: str) -> dict[str, str | None]:
-    """Devuelve ``title`` y ``description`` desde HTML de detalle."""
+def _html_to_text(value: Any) -> str | None:
+    """Descripción en HTML → texto, conservando los saltos de línea."""
+    if not isinstance(value, str):
+        return None
+    text = re.sub(r"<\s*(?:br|hr|/p|/li|/div)\b[^>]*>", "\n", value, flags=re.IGNORECASE)
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", text))
+    lines = (re.sub(r"[^\S\n]+", " ", line).strip() for line in text.split("\n"))
+    return "\n".join(line for line in lines if line)[:20000] or None
+
+
+def _dig(node: Any, *path: str) -> Any:
+    for key in path:
+        if not isinstance(node, dict):
+            return None
+        node = node.get(key)
+    return node
+
+
+def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
+    """Comentario del vendedor, estado declarado y CO₂ de una ficha de AutoScout24."""
+    details = _dig(state, "props", "pageProps", "listingDetails")
+    if not isinstance(details, dict):
+        return None
+    vehicle = details.get("vehicle")
+    damage = _dig(vehicle, "rawData", "condition", "damage")
+    co2 = _dig(vehicle, "co2emissionInGramPerKmWithFallback", "raw") or _dig(
+        vehicle, "wltp", "co2EmissionsCombinedWithFallback", "raw"
+    )
+    return {
+        "description": _html_to_text(details.get("description")),
+        "declared": {
+            "currently_damaged": _dig(damage, "isCurrentlyDamaged"),
+            "roadworthy": _dig(damage, "isRoadworthy"),
+            "accident_free": _dig(damage, "accidentFree"),
+            # `False` es también el valor por defecto del portal: solo informa `True`.
+            "had_accident": _dig(vehicle, "hadAccident") or None,
+        },
+        "co2_g_km": float(co2) if isinstance(co2, (int, float)) else None,
+    }
+
+
+def extract_detail_text(raw_html: str) -> dict[str, Any]:
+    """Devuelve título, comentario del vendedor, estado declarado y CO₂."""
     parser = _MetaParser()
     parser.feed(raw_html)
+
+    for script_id, script in parser.scripts:
+        if script_id != "__NEXT_DATA__":
+            continue
+        try:
+            detail = _autoscout24_detail(json.loads(script))
+        except json.JSONDecodeError:
+            detail = None
+        if detail is not None:
+            return {
+                "title": _clean(parser.meta.get("og:title") or parser.title),
+                "seller_comment": None,
+                **detail,
+            }
 
     title = parser.meta.get("og:title") or parser.meta.get("twitter:title") or parser.title
     description = parser.meta.get("og:description") or parser.meta.get("description")
@@ -183,6 +257,7 @@ def extract_detail_text(raw_html: str) -> dict[str, str | None]:
                 candidate = None
         if candidate is not None:
             candidate_description = _walk_description(candidate)
+            candidate_description = seller_text(candidate_description)
             description = candidate_description or description
             seller_comment = _walk_seller_comment(candidate) or seller_comment
             if not title:
@@ -190,6 +265,7 @@ def extract_detail_text(raw_html: str) -> dict[str, str | None]:
         if candidate_description:
             break
 
+    description = seller_text(description)
     # Último fallback para estados JS que no son JSON puro.
     if not description:
         match = re.search(
@@ -211,8 +287,10 @@ def extract_detail_text(raw_html: str) -> dict[str, str | None]:
             seller_comment = _clean(match.group(1))
     return {
         "title": _clean(title),
-        "description": _clean(description),
-        "seller_comment": seller_comment,
+        "description": seller_text(_clean(description)),
+        "seller_comment": seller_text(seller_comment),
+        "declared": {},
+        "co2_g_km": None,
     }
 
 

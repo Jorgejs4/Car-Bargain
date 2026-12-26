@@ -5,8 +5,10 @@ pero usa Akamai Bot Manager y puede bloquear ante ráfagas. La URL base acepta
 el parámetro `cy` para filtrar por país europeo (E=ES, D=DE, F=FR, I=IT, etc.).
 Se propaga el error de fetch (403) sin silenciarlo.
 
-Para evitar bloqueos se impone un delay entre países (respetuoso con el rate
-limit de Akamai) y se itera página a página por país.
+Para no saturar el portal se espera entre peticiones y se itera página a página.
+
+Con `models` se busca cada modelo en cada país. Es lo que permite valorar: un
+modelo local necesita varios anuncios del mismo coche en el mismo país.
 """
 
 import logging
@@ -51,12 +53,14 @@ _DEFAULT_HEADERS = {
 }
 
 
+class AutoScout24BlockedError(RuntimeError):
+    """El portal rechaza las peticiones (403)."""
+
+
 class AutoScout24Scraper(BaseScraper):
     """Orquesta la recolección de anuncios de AutoScout24.
 
-    Admite múltiples países con barrido gradual: 1 página por país cada
-    ciclo de beat (por defecto 15 min), delay de 5 s entre países para
-    no activar el rate limit de Akamai.
+    Admite varios países y modelos, con 5 s de espera entre búsquedas.
     """
 
     source = "autoscout24"
@@ -86,18 +90,22 @@ class AutoScout24Scraper(BaseScraper):
         self._country_delay = country_delay
 
     @staticmethod
-    def _build_url(page: int, country: str = "E") -> str:
+    def _build_url(page: int, country: str = "E", model: str | None = None) -> str:
         params = {
             "atype": "C",
             "cy": country,
             "page": str(page),
         }
-        return f"{SEARCH_URL}?{urllib.parse.urlencode(params)}"
+        if model is None:
+            return f"{SEARCH_URL}?{urllib.parse.urlencode(params)}"
+        # Lo más nuevo primero, y sin los coches que el portal ya marca dañados.
+        params |= {"sort": "age", "desc": "1", "damaged_listing": "exclude"}
+        return f"{SEARCH_URL}/{urllib.parse.quote(model)}?{urllib.parse.urlencode(params)}"
 
     def _fetch(self, url: str) -> str:
         response = self._client.get(url)
         if response.status_code == 403:
-            raise RuntimeError(
+            raise AutoScout24BlockedError(
                 "autoscout24 bloqueó la petición (403). Revisa IP/proxy/user-agent "
                 "o espera a que se levante el rate-limit."
             )
@@ -109,13 +117,17 @@ class AutoScout24Scraper(BaseScraper):
         max_pages: int = 1,
         on_page: Callable[[int, str], None] | None = None,
         country_codes: list[str] | None = None,
+        models: list[str] | None = None,
     ) -> list[NormalizedListing]:
         """Scrapea `max_pages` por cada país indicado.
 
         - `country_codes`: lista de códigos ISO (default: ["E"] para España).
           Pasar `None` para todos los países de la UE.
+        - `models`: modelos a buscar ("volkswagen/golf"); sin ellos, los anuncios
+          generales de cada país.
         - `on_page(page, html)`: se invoca con el raw de cada página.
-        - Entre países se espera `country_delay` segundos para evitar bloqueos.
+        - Entre búsquedas se espera `country_delay` segundos. Un 403 detiene la
+          ejecución: insistir tras un bloqueo solo lo alarga.
         """
         if country_codes is None:
             country_codes = ["E"]
@@ -123,15 +135,15 @@ class AutoScout24Scraper(BaseScraper):
             country_codes = [c for c, _ in EU_COUNTRIES]
 
         listings: list[NormalizedListing] = []
-        single_country = len(country_codes) == 1
-        for i, cy in enumerate(country_codes):
+        searches = [(model, cy) for model in models or [None] for cy in country_codes]
+        single_search = len(searches) == 1
+        for i, (model, cy) in enumerate(searches):
             if i > 0:
-                logger.info("autoscout24: delay %.0fs entre países", self._country_delay)
                 time.sleep(self._country_delay)
 
             try:
                 for page in range(1, max_pages + 1):
-                    html = self._fetch(self._build_url(page, cy))
+                    html = self._fetch(self._build_url(page, cy, model))
                     if on_page is not None:
                         on_page(page, html)
                     records = self.parser.parse(html)
@@ -147,15 +159,21 @@ class AutoScout24Scraper(BaseScraper):
                                 exc,
                             )
                     logger.info(
-                        "autoscout24 cy=%s p=%d → %d anuncios (mapeados: %d)",
+                        "autoscout24 %s cy=%s p=%d → %d anuncios (mapeados: %d)",
+                        model or "general",
                         cy,
                         page,
                         len(records),
                         mapped,
                     )
-            except Exception:
-                if single_country:
+            except AutoScout24BlockedError:
+                if not listings:
                     raise
-                logger.exception("autoscout24 cy=%s falló; se continúa con el siguiente país", cy)
+                logger.warning("autoscout24 bloqueó la ejecución; se conserva lo ya leído")
+                break
+            except Exception:
+                if single_search:
+                    raise
+                logger.exception("autoscout24 %s cy=%s falló; se continúa", model or "general", cy)
 
         return listings

@@ -31,58 +31,48 @@ celery_app.conf.update(
     enable_utc=True,
 )
 
+# Cuatro turnos al día, con las tareas juntas. Neon se apaga tras 5 minutos sin
+# consultas: con tareas cada 15 minutos no llegaba a hacerlo y agotaba el plan
+# gratuito. Los precios de anuncios no cambian tan rápido como para necesitarlo.
+_HOURS = "0,6,12,18"
+
 celery_app.conf.beat_schedule = {
-    "scrape-mobile-de-every-15m": {
-        "task": "scrape.mobile_de",
-        "schedule": crontab(minute="*/15"),
+    "scrape-autoscout24": {
+        "task": "scrape.autoscout24",
+        "schedule": crontab(hour=_HOURS, minute=0),
+        "kwargs": {"max_pages": 1},
+    },
+    "scrape-coches-net": {
+        "task": "scrape.coches_net",
+        "schedule": crontab(hour=_HOURS, minute=5),
         "kwargs": {"max_pages": 3},
     },
-    "scrape-autoscout24-every-15m": {
-        "task": "scrape.autoscout24",
-        "schedule": crontab(minute="*/15"),
-        "kwargs": {"max_pages": 6},
+    "scrape-mobile-de": {
+        "task": "scrape.mobile_de",
+        "schedule": crontab(hour=_HOURS, minute=5),
+        "kwargs": {"max_pages": 3},
     },
-    "scrape-coches-net-every-15m": {
-        "task": "scrape.coches_net",
-        "schedule": crontab(minute="*/15"),
-        "kwargs": {"max_pages": 6},
-    },
-    "update-listing-status-every-5m": {
-        "task": "status.update_listings",
-        "schedule": crontab(minute="*/5"),
-    },
-    "analyze-pending-images-every-15m": {
-        "task": "images.analyze_pending",
-        "schedule": crontab(minute="*/15"),
-    },
-    "enrich-pending-text-every-15m": {
+    "enrich-pending-text": {
         "task": "text.enrich_pending",
-        "schedule": crontab(minute="*/15"),
+        "schedule": crontab(hour=_HOURS, minute=10),
     },
-    "score-bargains-every-16m": {
+    "analyze-pending-images": {
+        "task": "images.analyze_pending",
+        "schedule": crontab(hour=_HOURS, minute=15),
+    },
+    # Después de leer fichas y fotos, que descartan averías y desperfectos.
+    "score-bargains": {
         "task": "score.bargains",
-        "schedule": crontab(minute="1,16,31,46"),
+        "schedule": crontab(hour="1,7,13,19", minute=0),
     },
-    "import-costs-every-30m": {
-        "task": "import.costs",
-        "schedule": crontab(minute="*/30"),
-    },
-    "cross-border-every-32m": {
-        "task": "score.cross_border",
-        "schedule": crontab(minute="2,34"),
-    },
-    "alerts-every-35m": {
+    "alerts": {
         "task": "alerts.evaluate",
-        "schedule": crontab(minute="5,40"),
+        "schedule": crontab(hour="1,7,13,19", minute=5),
     },
 }
 
 if settings.scraper_scheduler.lower() == "github":
-    for _scrape_schedule in (
-        "scrape-mobile-de-every-15m",
-        "scrape-autoscout24-every-15m",
-        "scrape-coches-net-every-15m",
-    ):
-        celery_app.conf.beat_schedule.pop(_scrape_schedule, None)
+    for _name in ("scrape-mobile-de", "scrape-autoscout24", "scrape-coches-net"):
+        celery_app.conf.beat_schedule.pop(_name, None)
 
 celery_app.autodiscover_tasks(["workers"])

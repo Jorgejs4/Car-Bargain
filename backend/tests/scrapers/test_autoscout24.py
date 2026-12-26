@@ -187,3 +187,19 @@ def test_scraper_propagates_403() -> None:
 def test_scraper_page_marker_in_build_url() -> None:
     assert "page=2" in AutoScout24Scraper._build_url(2)
     assert "cy=E" in AutoScout24Scraper._build_url(1, "E")
+
+
+def test_hybrids_are_recognised_and_plug_ins_told_apart() -> None:
+    from scrapers.autoscout24.mapper import _fuel
+
+    assert _fuel("Electro/Gasolina", "BMW 520 i 48V") == "hybrid"
+    assert _fuel("Electro/Gasolina", "Volkswagen Tiguan 1.4 TSI eHybrid") == "plug-in-hybrid"
+    assert _fuel("Electro/Diésel", "Mercedes-Benz E 300 de") == "plug-in-hybrid"
+    assert _fuel("Diésel", "BMW 530e") == "diesel"
+
+
+def test_targeted_search_url() -> None:
+    url = AutoScout24Scraper._build_url(1, "D", "volkswagen/golf")
+    assert url.startswith("https://www.autoscout24.es/lst/volkswagen/golf?")
+    assert "cy=D" in url
+    assert "damaged_listing=exclude" in url

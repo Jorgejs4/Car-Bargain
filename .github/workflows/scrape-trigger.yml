@@ -1,7 +1,11 @@
 name: Trigger scrapers production
 
 # PAUSADO temporalmente mientras Neon recupera la cuota de transferencia.
-# Para reactivarlo, restaurar los triggers workflow_dispatch y schedule.
+# Para reactivarlo sin volver a agotar la cuota, sustituir `on: []` por:
+#   on:
+#     workflow_dispatch:
+#     schedule:
+#       - cron: "0 0,6,12,18 * * *"
 on: []
 
 jobs:
@@ -39,8 +43,9 @@ jobs:
           done
           overall_failed=0
           for source in autoscout24 coches-net mobile-de; do
-            pages=6
-            if [ "$source" = "mobile-de" ]; then pages=3; fi
+            pages=3
+            # AutoScout24 ya recorre 5 modelos x 8 países por página.
+            if [ "$source" = "autoscout24" ]; then pages=1; fi
             response_file=$(mktemp)
             if ! http_code=$(curl --location --post301 --fail-with-body --silent --show-error \
               --connect-timeout 15 --max-time 120 --retry-all-errors --retry 6 --retry-delay 10 \

@@ -5,6 +5,7 @@
 - Documentación de diseño: `README.md` y `ARCHITECTURE.md` (en español). Referencia de producto/técnica; solapan mucho. Si difieren, `ARCHITECTURE.md` es la técnica.
 - `docs/IMPLEMENTATION_PLAN.md` — plan por fases, autorizado; incluye desvíos deliberados de los docs (detección de daños con CV desde el inicio, notificaciones con filtros de usuario).
 - **Backend en desarrollo (Fases 0-1, pipeline mobile.de de Fase 2, CV de Fase 3 —con torch instalado—, API REST de Fase 4, vehicle matching de Fase 5, frontend de Fase 8, scrapers live de AutoScout24 y coches.net completados).** `ml/` e `infrastructure/` aún no existen. Consulta `docs/SCRAPERS.md` para el estado y guía de cada scraper.
+- `docs/MODELOS_DE_MERCADO.md` — cómo se valora un coche por país, en Europa y para importar.
 - Escribe toda documentación nueva en español.
 
 ## Comandos (Windows / PowerShell, Python 3.12)
@@ -14,8 +15,8 @@
 - Dev: `scripts\dev.ps1` — levanta Docker (PostgreSQL+PostGIS en :5432, Redis en :6379), migra y arranca uvicorn en :8000.
 - Uvicorn manual: desde `backend/`: `.venv\Scripts\python.exe -m uvicorn app.main:app --reload`
 - Migraciones (desde la raíz del repo):
-  - `backend\.venv\Scripts\alembic.exe -c backend\alembic.ini upgrade head`
-  - Autogenerar: `backend\.venv\Scripts\alembic.exe -c backend\alembic.ini revision --autogenerate -m "<msg>"`
+  - `backend\.venv\Scripts\python.exe -m alembic -c backend\alembic.ini upgrade head`
+  - Autogenerar: `backend\.venv\Scripts\python.exe -m alembic -c backend\alembic.ini revision --autogenerate -m "<msg>"`
   - `prepend_sys_path = %(here)s` en `alembic.ini` (importa `app` desde cualquier CWD).
 - Tests (desde `backend/`): `.venv\Scripts\python.exe -m pytest tests -q`
 - Lint: `backend\.venv\Scripts\python.exe -m ruff check backend`

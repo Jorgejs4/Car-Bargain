@@ -314,3 +314,72 @@ def test_ingest_changed_listing_ids_on_stale_reactivation(db_session) -> None:
     result = ingest_listings(db_session, [_make_nl()])
     db_session.commit()
     assert len(result.changed_listing_ids) == 1
+
+
+def test_repeated_sighting_does_not_add_a_snapshot(db_session) -> None:
+    first = _make_nl()
+    ingest_listings(db_session, [first])
+    result = ingest_listings(
+        db_session, [_make_nl(scraped_at=first.scraped_at + timedelta(hours=6))]
+    )
+
+    assert result.snapshots_appended == 0
+    assert _count(db_session, ListingSnapshot) == 1
+    listing = db_session.scalar(select(Listing))
+    assert listing.last_seen_at == first.scraped_at + timedelta(hours=6)
+
+    changed = ingest_listings(
+        db_session, [_make_nl(price=11500.0, scraped_at=first.scraped_at + timedelta(hours=12))]
+    )
+    assert changed.snapshots_appended == 1
+
+
+def test_search_page_does_not_erase_the_seller_text(db_session) -> None:
+    first = _make_nl()
+    ingest_listings(db_session, [first])
+    listing = db_session.scalar(select(Listing))
+    listing.text_signals = {"detail_fetched": True, "has_problem": True, "deal_eligible": False}
+    db_session.add(
+        ListingSnapshot(
+            listing_id=listing.id,
+            scraped_at=first.scraped_at + timedelta(minutes=5),
+            price=12000,
+            currency="EUR",
+            mileage=100000,
+            title=first.title,
+            description="Motor averiado, se vende tal cual.",
+        )
+    )
+    db_session.flush()
+
+    ingest_listings(
+        db_session, [_make_nl(price=11000.0, scraped_at=first.scraped_at + timedelta(hours=6))]
+    )
+
+    latest = db_session.scalar(select(ListingSnapshot).order_by(ListingSnapshot.scraped_at.desc()))
+    assert latest.price == 11000
+    assert latest.description == "Motor averiado, se vende tal cual."
+    assert db_session.scalar(select(Listing)).text_signals["has_problem"] is True
+
+
+def test_vehicles_are_read_once_per_brand(db_session) -> None:
+    from app.services.vehicle_matching import VehicleCandidates
+
+    ingest_listings(db_session, [_make_nl()])
+    queries: list[str] = []
+
+    from sqlalchemy import event
+
+    def _record(conn, cursor, statement, *args) -> None:
+        if statement.lstrip().startswith("SELECT") and "FROM vehicles" in statement:
+            queries.append(statement)
+
+    connection = db_session.connection()
+    event.listen(connection, "before_cursor_execute", _record)
+    try:
+        candidates = VehicleCandidates(db_session)
+        for _ in range(20):
+            candidates.for_brand("Volkswagen")
+    finally:
+        event.remove(connection, "before_cursor_execute", _record)
+    assert len(queries) == 1

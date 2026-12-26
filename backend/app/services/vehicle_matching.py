@@ -39,6 +39,39 @@ class MatchResult:
     normalized_value: dict[str, str | None]
 
 
+class VehicleCandidates:
+    """Vehículos por marca, leídos una sola vez por tanda de ingesta.
+
+    Antes se descargaba la tabla `vehicles` entera por cada anuncio: era el
+    mayor consumo de transferencia de la base de datos.
+    """
+
+    def __init__(self, session: Session) -> None:
+        self._session = session
+        self._raw_brands: dict[str, list[str]] | None = None
+        self._by_brand: dict[str, list[Vehicle]] = {}
+
+    def for_brand(self, brand: str) -> list[Vehicle]:
+        if self._raw_brands is None:
+            self._raw_brands = {}
+            for raw in self._session.scalars(
+                select(Vehicle.brand).where(Vehicle.brand.is_not(None)).distinct()
+            ):
+                self._raw_brands.setdefault(_single("brand", raw) or "", []).append(raw)
+        if brand not in self._by_brand:
+            raw_values = self._raw_brands.get(brand, [])
+            self._by_brand[brand] = (
+                list(
+                    self._session.scalars(
+                        select(Vehicle).where(Vehicle.brand.in_(raw_values)).order_by(Vehicle.id)
+                    )
+                )
+                if raw_values
+                else []
+            )
+        return self._by_brand[brand]
+
+
 def _identity(nl: NormalizedListing) -> dict[str, str | None]:
     return normalize_identity(
         brand=nl.brand,
@@ -101,15 +134,14 @@ def _variant_compat(candidate: Vehicle, ident: dict) -> str:
 
 
 def _best_candidate(
-    session: Session, ident: dict, nl: NormalizedListing
+    candidates: VehicleCandidates, ident: dict, nl: NormalizedListing
 ) -> tuple[str, float, Vehicle | None]:
     """Devuelve `(strategy, confidence, vehicle)` o `("created", 1.0, None)`."""
     brand = ident.get("brand")
     if not brand:
         return "created", 1.0, None
 
-    candidates = session.scalars(select(Vehicle).where(Vehicle.brand.is_not(None))).all()
-    brand_matched = [c for c in candidates if _single("brand", c.brand) == brand]
+    brand_matched = candidates.for_brand(brand)
 
     # 1. exact: núcleo + variante idéntica tras normalizar
     for candidate in brand_matched:
@@ -141,14 +173,17 @@ def _best_candidate(
     return "created", 1.0, None
 
 
-def match_vehicle(session: Session, nl: NormalizedListing) -> MatchResult:
+def match_vehicle(
+    session: Session, nl: NormalizedListing, candidates: VehicleCandidates | None = None
+) -> MatchResult:
     """Asigna (o crea) el vehículo del anuncio y devuelve el resultado del match.
 
     No persiste `vehicle_matches`; la ingesta lo hace con el `listing_id` real.
     El commit lo decide el llamador.
     """
     ident = _identity(nl)
-    strategy, confidence, candidate = _best_candidate(session, ident, nl)
+    candidates = candidates or VehicleCandidates(session)
+    strategy, confidence, candidate = _best_candidate(candidates, ident, nl)
 
     if candidate is None:
         candidate = Vehicle(
@@ -162,8 +197,11 @@ def match_vehicle(session: Session, nl: NormalizedListing) -> MatchResult:
             power_kw=nl.power_kw,
             co2_g_km=nl.co2_g_km,
         )
+        # Se consulta la marca antes de insertar para no contar dos veces el nuevo.
+        known = candidates.for_brand(ident["brand"]) if ident.get("brand") else []
         session.add(candidate)
         session.flush()
+        known.append(candidate)
 
     return MatchResult(
         vehicle=candidate,

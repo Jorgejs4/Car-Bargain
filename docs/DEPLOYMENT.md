@@ -21,17 +21,26 @@ retrasarse.
 
 ## GitHub Actions opcional
 
-`.github/workflows/scrape-trigger.yml` lanza cada 15 minutos:
+`.github/workflows/scrape-trigger.yml` está en pausa. Al reactivarlo, usar el
+horario de cuatro veces al día que indica el propio fichero. Lanza:
 
 - `autoscout24`;
 - `coches-net`;
 - `mobile-de`.
 
-El workflow empieza con `max_pages=2` por fuente. Conviene aumentar este valor
-de forma gradual (por ejemplo, 3 y después 5), comprobando antes los logs y
-los bloqueos HTTP de cada fuente. Una página adicional no garantiza anuncios
-nuevos: puede contener anuncios ya conocidos, que se guardan como nuevos
-snapshots solamente si hay cambios relevantes.
+AutoScout24 usa una página por búsqueda: ya son 5 modelos en 8 países por turno.
+Antes de aumentar páginas o modelos, comprobar en los logs que no hay bloqueos.
+Los anuncios ya conocidos solo generan un snapshot nuevo si algo ha cambiado.
+
+## Neon gratuito
+
+El plan gratuito limita la transferencia mensual y las horas de cómputo por
+proyecto (<https://neon.com/docs/introduction/plans>). Para no agotarlo:
+
+- las tareas se agrupan en cuatro turnos al día (`workers/celery_app.py`), de
+  modo que la base se apaga entre turnos;
+- valoración, matching y alertas piden solo las columnas que usan;
+- no monitorizar `/health` cada pocos minutos: consulta la base y la despierta.
 
 Configura estos secretos del repositorio:
 
@@ -54,7 +63,7 @@ workflow solo como disparo manual o contingencia.
 4. Aplicar migraciones:
 
    ```powershell
-   backend\.venv\Scripts\alembic.exe -c backend\alembic.ini upgrade head
+   backend\.venv\Scripts\python.exe -m alembic -c backend\alembic.ini upgrade head
    ```
 
 5. Arrancar API, worker y beat como servicios supervisados por Docker Compose
@@ -89,8 +98,8 @@ celery -A workers.celery_app beat --loglevel=info
 ```
 
 El Worker consume las tareas de Redis. Beat publica periódicamente las tareas:
-estado de anuncios, análisis de imágenes, enriquecimiento de texto,
-valoración, costes de importación y margen cross-border.
+búsqueda de anuncios, lectura de fichas, análisis de imágenes, valoración (que
+incluye la importación) y alertas.
 
 Ambos servicios necesitan al menos `DATABASE_URL`, `REDIS_URL`,
 `SECRET_KEY`, `INTERNAL_API_KEY`, `ENVIRONMENT`, `SCRAPER_SCHEDULER` y
@@ -99,12 +108,12 @@ los scrapers, establece `SCRAPER_SCHEDULER=github` para que Beat no duplique
 esas tres tareas; Beat seguirá ejecutando el resto del pipeline.
 
 Primero se debe arrancar el Worker y comprobar en sus logs que registra las
-tareas. Después se arranca Beat y se comprueba que publica tareas cada pocos
-minutos. No debe existir más de un Beat para el mismo Redis.
+tareas. Después se arranca Beat y se comprueba que publica las tareas de cada
+turno (0, 6, 12 y 18 h; valoración y alertas, una hora después). No debe existir más de un Beat para el mismo Redis.
 
 ## Análisis de texto sin coste
 
-El filtro de seguridad usa un analizador local `lexicon-v2` y no envía
+El filtro de seguridad usa un analizador local `lexicon-v3` y no envía
 descripciones a terceros. Detecta averías, accidentes, daños de carrocería,
 óxido, repintado, problemas mecánicos/cambio, falta de documentación,
 vehículos no circulables y anuncios para piezas/exportación en ES, DE, FR, IT,

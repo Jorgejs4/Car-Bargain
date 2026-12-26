@@ -10,7 +10,7 @@ from collections import Counter
 from decimal import Decimal
 
 from sqlalchemy import asc, desc, func, or_, select
-from sqlalchemy.orm import Session, aliased, selectinload
+from sqlalchemy.orm import Session, selectinload
 
 from app.models import Listing, ListingSnapshot, ListingStatus, Vehicle
 from app.schemas.listing_event import ListingEventRead
@@ -131,18 +131,12 @@ def _build_conditions(
                 ),
             ]
         )
-        comparable = aliased(Listing)
-        comparable_count = (
-            select(func.count(comparable.id))
-            .where(
-                comparable.vehicle_id == Listing.vehicle_id,
-                comparable.status == ListingStatus.ACTIVE,
-                comparable.is_historical.is_(False),
-            )
-            .correlate(Listing)
-            .scalar_subquery()
+        # El motor solo da margen con comparables suficientes y precio creíble.
+        # Antes se exigían 3 anuncios con la ficha técnica idéntica, algo que
+        # casi nunca ocurre y dejaba vacías las listas de oportunidades.
+        conditions.append(
+            or_(Listing.absolute_margin.is_not(None), Listing.cross_border_margin.is_not(None))
         )
-        conditions.append(comparable_count >= 3)
     if min_bargain_score is not None:
         conditions.append(Listing.bargain_score >= min_bargain_score)
     if min_absolute_margin is not None:
@@ -150,6 +144,16 @@ def _build_conditions(
     if min_cross_border_margin is not None:
         conditions.append(Listing.cross_border_margin >= min_cross_border_margin)
     return conditions
+
+
+def _comparables(listing: Listing) -> int:
+    """Anuncios en los que se apoya el valor del coche en su mercado."""
+    analysis = listing.market_analysis or {}
+    if analysis.get("own_basis") == "local":
+        return analysis["markets"][listing.country.upper()]["comparables"]
+    if analysis.get("own_basis") == "europe":
+        return analysis["europe"]["comparables"]
+    return 0
 
 
 def _item(
@@ -162,10 +166,10 @@ def _item(
     title,
     condition_signals,
     raw_data=None,
-    comparison_count=0,
 ) -> dict:
     """Monta una fila de lista a partir del listing, su vehículo y su último snapshot."""
     image_urls = (raw_data or {}).get("image_urls") or []
+    comparison_count = _comparables(listing)
     if listing.is_historical:
         archive_reason = "Anuncio procedente de histórico"
     elif listing.status == ListingStatus.SOLD:
@@ -198,7 +202,7 @@ def _item(
         "currency": currency,
         "mileage": mileage,
         "image_urls": [str(url) for url in image_urls if url],
-        "comparison_count": int(comparison_count or 0),
+        "comparison_count": comparison_count,
         "archive_reason": archive_reason,
         "condition_signals": condition_signals,
         "photo_signals": listing.photo_signals,
@@ -234,12 +238,6 @@ def list_listings(
     incluir cualquier estado, o `is_historical=True` para el archivo histórico.
     """
     latest = _latest_snapshots_subquery()
-    comparable = aliased(Listing)
-    comparison_count_expr = (
-        select(func.count(comparable.id))
-        .where(comparable.vehicle_id == Listing.vehicle_id, comparable.status == ListingStatus.ACTIVE, comparable.is_historical.is_(False))
-        .correlate(Listing).scalar_subquery()
-    )
     base = (
         select(
             Listing,
@@ -250,7 +248,6 @@ def list_listings(
             latest.c.title,
             latest.c.condition_signals,
             latest.c.raw_data,
-            comparison_count_expr,
         )
         .outerjoin(latest, latest.c.listing_id == Listing.id)
         .outerjoin(Vehicle, Vehicle.id == Listing.vehicle_id)
@@ -278,9 +275,8 @@ def list_listings(
             title=title,
             condition_signals=condition_signals,
             raw_data=raw_data,
-            comparison_count=comparison_count,
         )
-        for listing, vehicle, price, currency, mileage, title, condition_signals, raw_data, comparison_count in rows
+        for listing, vehicle, price, currency, mileage, title, condition_signals, raw_data in rows
     ]
     return items, int(total)
 
@@ -328,14 +324,18 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
         for p in sorted(listing.photo_analyses, key=lambda p: p.created_at)
     ]
 
+    data["market_analysis"] = listing.market_analysis
+
     # Import breakdown para listings no-ES
-    from app.engines.import_costs import estimate_for_listing
+    from app.engines.import_costs import estimate_import
 
     if listing.country and listing.country != "ES" and latest and latest.price:
-        estimate = estimate_for_listing(
+        estimate = estimate_import(
             source_country=listing.country,
+            target_country="ES",
             price_eur=float(latest.price),
             co2_g_km=listing.vehicle.co2_g_km if listing.vehicle else None,
+            fuel=listing.vehicle.fuel if listing.vehicle else None,
         )
         data["import_breakdown"] = {
             "source_country": estimate.source_country,
