@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { deleteSavedSearch, fetchSavedSearches, type SavedSearchItem } from "@/lib/api";
 import { buttonDanger, buttonPrimary, EmptyState, linkClass, Notice, Page, PageHeader } from "@/components/ui";
+import { RequireSession } from "@/components/RequireSession";
 import { fmtDateTime } from "@/lib/format";
 
 function searchHref(filters: SavedSearchItem["filters"]): string {
@@ -18,6 +19,14 @@ function searchHref(filters: SavedSearchItem["filters"]): string {
 }
 
 export default function SavedSearchesPage() {
+  return (
+    <RequireSession title="Búsquedas guardadas" reason="Las búsquedas se guardan en tu cuenta y solo las ves tú.">
+      <SavedSearches />
+    </RequireSession>
+  );
+}
+
+function SavedSearches() {
   const [searches, setSearches] = useState<SavedSearchItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 

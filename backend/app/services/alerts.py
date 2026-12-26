@@ -135,7 +135,7 @@ def _build_notification(pref: AlertPreference, li: Listing, vehicle: Vehicle | N
     return title, body
 
 
-def evaluate_alerts(session: Session, user_key: str = "me") -> EvalResult:
+def evaluate_alerts(session: Session, user_key: str) -> EvalResult:
     """Evalúa todos los listings ACTIVE contra las preferencias del usuario."""
     result = EvalResult()
 
@@ -194,4 +194,6 @@ def evaluate_alerts(session: Session, user_key: str = "me") -> EvalResult:
         )
         result.notified += 1
 
+    # La sesión no hace autoflush: sin esto, quien envía los emails no vería los avisos.
+    session.flush()
     return result

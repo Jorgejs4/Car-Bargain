@@ -1,8 +1,6 @@
 """Endpoints de preferencias de alerta y notificaciones (Fase 10).
 
-Sin auth completa: hay un único usuario implícito "me" (definido en la fila
-de `AlertPreference` con `user_key='me'`). El frontend gestiona sus
-preferencias y ve sus notificaciones mediante estos endpoints.
+Todos exigen sesión: cada cuenta lee y modifica solo sus propios datos.
 """
 
 import logging
@@ -31,7 +29,7 @@ from app.schemas import (
 )
 from app.services.alerts import evaluate_alerts
 from app.services.auth import get_user_key
-from app.services.email_sender import send_deal_email
+from app.services.email_sender import alert_mailbox, send_deal_email
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +78,11 @@ def trigger_evaluation(
     last_id = db.scalar(select(func.max(Notification.id))) or 0
     result = evaluate_alerts(db, user_key)
     emails_sent = 0
-    # El buzón SMTP (`ALERT_EMAIL_TO`) es solo el del usuario principal.
-    pref = db.scalar(select(AlertPreference).where(AlertPreference.user_key == "me"))
-    if user_key == "me" and pref is not None and pref.notify_email and result.notified:
+    pref = _get_or_create_preference(db, user_key)
+    if user_key == alert_mailbox() and pref.notify_email and result.notified:
         notifications = db.scalars(
             select(Notification)
-            .where(Notification.id > last_id)
+            .where(Notification.id > last_id, Notification.preference_id == pref.id)
             .order_by(Notification.id.asc())
         ).all()
         for notification in notifications:

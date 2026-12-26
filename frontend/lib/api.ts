@@ -249,20 +249,37 @@ export const API_BASE_URL =
     typeof window === "undefined" ? SERVER_API_BASE_URL : PUBLIC_API_BASE_URL,
   );
 
+const TOKEN_KEY = "carbargains_token";
+/** Se emite al entrar o salir para que la página se actualice sin recargar. */
+export const SESSION_EVENT = "carbargains:session";
+
+function setToken(token: string | null): void {
+  if (token) window.localStorage.setItem(TOKEN_KEY, token);
+  else window.localStorage.removeItem(TOKEN_KEY);
+  window.dispatchEvent(new Event(SESSION_EVENT));
+}
+
+export function hasSession(): boolean {
+  return window.localStorage.getItem(TOKEN_KEY) !== null;
+}
+
 async function getJson<T>(path: string, init?: RequestInit | AbortSignal): Promise<T> {
   const opts: RequestInit = init instanceof AbortSignal
     ? { signal: init }
     : (init ?? {});
-  const token = typeof window !== "undefined" ? window.localStorage.getItem("carbargains_token") : null;
+  const token = typeof window !== "undefined" ? window.localStorage.getItem(TOKEN_KEY) : null;
   const res = await fetch(`${API_BASE_URL}${path}`, {
     ...opts,
     cache: "no-store",
     headers: { Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(opts.headers ?? {}) },
   });
   if (!res.ok) {
+    // La sesión ha caducado: se cierra para volver a pedirla.
+    if (res.status === 401 && token) logout();
     throw new Error(`API ${res.status} en ${path}`);
   }
-  return res.json() as Promise<T>;
+  // Las eliminaciones responden 204, sin contenido.
+  return res.status === 204 ? (undefined as T) : (res.json() as Promise<T>);
 }
 
 function buildQuery(params: object): string {
@@ -362,7 +379,7 @@ export async function login(email: string, password: string): Promise<AuthRespon
   const result = await getJson<AuthResponse>("/api/v1/auth/login", {
     method: "POST", body: JSON.stringify({ email, password }), headers: { "Content-Type": "application/json" },
   });
-  if (typeof window !== "undefined") window.localStorage.setItem("carbargains_token", result.access_token);
+  setToken(result.access_token);
   return result;
 }
 
@@ -370,7 +387,7 @@ export async function register(email: string, password: string): Promise<AuthRes
   const result = await getJson<AuthResponse>("/api/v1/auth/register", {
     method: "POST", body: JSON.stringify({ email, password }), headers: { "Content-Type": "application/json" },
   });
-  if (typeof window !== "undefined") window.localStorage.setItem("carbargains_token", result.access_token);
+  setToken(result.access_token);
   return result;
 }
 
@@ -379,7 +396,7 @@ export async function fetchMe(): Promise<AuthUser> {
 }
 
 export function logout(): void {
-  if (typeof window !== "undefined") window.localStorage.removeItem("carbargains_token");
+  setToken(null);
 }
 
 export async function fetchVariants(

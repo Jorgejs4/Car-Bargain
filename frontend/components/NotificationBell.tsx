@@ -5,11 +5,17 @@ import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { fetchNotifications, markNotificationRead, type NotificationItem } from "@/lib/api";
 import { linkClass } from "@/components/ui";
+import { useSession } from "@/lib/session";
 import { countryName, fmtMoney } from "@/lib/format";
 
 const REFRESH_MS = 15 * 60 * 1000;
 
+/** Los avisos son de cada cuenta: sin sesión no hay campana. */
 export function NotificationBell() {
+  return useSession() ? <Bell /> : null;
+}
+
+function Bell() {
   const router = useRouter();
   const [items, setItems] = useState<NotificationItem[]>([]);
   const [open, setOpen] = useState(false);

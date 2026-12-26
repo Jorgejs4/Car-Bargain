@@ -15,6 +15,11 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 
+def alert_mailbox() -> str:
+    """Cuenta dueña del único buzón de destino; los avisos de otras no van a él."""
+    return (settings.alert_email_to or "").strip().lower()
+
+
 def _build_html(notification_title: str, body: dict) -> str:
     brand = body.get("brand") or ""
     model = body.get("model") or ""

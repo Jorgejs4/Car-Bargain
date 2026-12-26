@@ -5,8 +5,17 @@ import { useEffect, useState } from "react";
 import { fetchFavorites, fetchListingDetail, type ListingDetail } from "@/lib/api";
 import { ListingList } from "@/components/ListingResults";
 import { EmptyState, linkClass, Page, PageHeader } from "@/components/ui";
+import { RequireSession } from "@/components/RequireSession";
 
 export default function FavoritosPage() {
+  return (
+    <RequireSession title="Favoritos" reason="Los favoritos se guardan en tu cuenta y solo los ves tú.">
+      <Favorites />
+    </RequireSession>
+  );
+}
+
+function Favorites() {
   const [items, setItems] = useState<ListingDetail[] | null>(null);
   const [error, setError] = useState(false);
 

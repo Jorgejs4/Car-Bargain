@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { evaluateAlerts, fetchPreferences, savePreferences, type AlertPreferences } from "@/lib/api";
 import { buttonPrimary, buttonSecondary, controlClass, Field, Notice, Page, PageHeader, Panel } from "@/components/ui";
+import { RequireSession } from "@/components/RequireSession";
 import { FUEL_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
 
 type NumberKey =
@@ -33,6 +34,14 @@ const EMPTY: AlertPreferences = {
 };
 
 export default function PreferenciasPage() {
+  return (
+    <RequireSession title="Configurar avisos" reason="Los avisos dependen de tus criterios y solo los recibes tú.">
+      <Preferences />
+    </RequireSession>
+  );
+}
+
+function Preferences() {
   const [prefs, setPrefs] = useState<AlertPreferences>(EMPTY);
   const [brandsInput, setBrandsInput] = useState("");
   const [saving, setSaving] = useState(false);
