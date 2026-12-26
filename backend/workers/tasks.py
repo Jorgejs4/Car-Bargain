@@ -4,7 +4,7 @@
 - `download_listing_images`: imágenes del último snapshot a `raw/<source>/images/<listing_id>/`.
 - `analyze_listing_images`: daño visual por foto (CLIP zero-shot) -> `photo_analyses` +
   agregación en `listing.photo_signals` + `needs_review`/`risk_score`.
-- `analyze_pending_listings`: re-encola análisis para listings sin analizar (robustez).
+- `analyze_pending_listings`: encola los anuncios sin la nota de fotos actual, histórico incluido.
 - `update_listing_status`: marca STALE lo que lleva días sin verse.
 - Lock Redis anti-solapamiento y observabilidad mínima por ejecución.
 """
@@ -40,11 +40,15 @@ from app.services.detail_text import fetch_listing_detail
 from app.services.email_sender import alert_mailbox, send_deal_email
 from app.services.ingest import ingest_listings
 from app.services.listing_images import delete_local_images, ensure_local_images
-from app.services.photo_analysis import aggregate_photo_signals, evaluate_damage_risk
+from app.services.photo_analysis import (
+    aggregate_photo_signals,
+    evaluate_damage_risk,
+    without_photos,
+)
+from app.services.photo_value import PHOTO_VALUE_VERSION, photo_value
 from app.services.raw_store import save_raw
 from app.services.status import mark_unseen_as_stale
 from app.services.vision import (
-    MODEL_VERSION,
     VisionUnavailableError,
     analyze_image_file,
     get_vision_analyzer,
@@ -62,7 +66,7 @@ from scrapers.base.interfaces import BaseScraper
 from scrapers.base.models import NormalizedListing
 from scrapers.coches_net.scraper import CochesNetScraper
 from scrapers.mobile_de.scraper import MobileDeScraper
-from sqlalchemy import and_, func, or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from workers.celery_app import celery_app
@@ -502,6 +506,20 @@ def download_listing_images(listing_id: int) -> dict:
     }
 
 
+def _mark_without_photos(listing_id: int) -> None:
+    """Deja constancia para no volver a pedir fotos que ya no existen."""
+    db = SessionLocal()
+    try:
+        listing = db.get(Listing, listing_id)
+        if listing is not None:
+            listing.photo_signals = without_photos(listing.photo_signals) | {
+                "value_version": PHOTO_VALUE_VERSION
+            }
+            db.commit()
+    finally:
+        db.close()
+
+
 @celery_app.task(name="images.analyze", priority=9)
 def analyze_listing_images(listing_id: int) -> dict:
     """Analiza las fotos del último snapshot (CLIP zero-shot) y actualiza el listing."""
@@ -527,16 +545,20 @@ def analyze_listing_images(listing_id: int) -> dict:
     finally:
         db.close()
 
-    if not urls:
+    sample = _photo_sample(urls)
+    local = ensure_local_images(source, source_listing_id, sample)
+    if local["gone"] == len(sample):  # también si el anuncio no tenía fotos
+        if not settings.cv_keep_photos:
+            delete_local_images(source, source_listing_id)
+        _mark_without_photos(listing_id)
         return {"listing_id": listing_id, "status": "no_images", "analyzed": 0, "failed": 0}
-
-    local = ensure_local_images(source, source_listing_id, _photo_sample(urls))
     paths_by_url = {image["url"]: image["local_path"] for image in local["images"]}
 
     # Exterior e interior tienen su propio detector; motor, documentos y otras
     # fotos solo se guardan con la escena reconocida.
     damage_results: dict[str, PhotoAnalysisResult] = {}
     scene_results: dict[str, str] = {}
+    vectors: dict[str, list] = {"exterior": [], "interior": []}
     skipped_scenes = 0
     failed = 0
 
@@ -552,6 +574,8 @@ def analyze_listing_images(listing_id: int) -> dict:
             else:
                 scene_results[url] = scene
                 skipped_scenes += 1
+            if scene in vectors:
+                vectors[scene].append(analyzer.encode(image_path))
         except Exception as exc:  # noqa: BLE001
             failed += 1
             logger.warning("Análisis CV fallido para %s: %s", url, exc)
@@ -561,6 +585,11 @@ def analyze_listing_images(listing_id: int) -> dict:
 
     analyses = list(damage_results.values())
     photo_signals = aggregate_photo_signals(analyses)
+    if photo_signals is None and paths_by_url and not failed:
+        photo_signals = without_photos(None)  # ninguna es del coche: no repetir
+    if photo_signals is not None:
+        photo_signals["value"] = photo_value(vectors["exterior"], vectors["interior"])
+        photo_signals["value_version"] = PHOTO_VALUE_VERSION
 
     db = SessionLocal()
     try:
@@ -637,9 +666,16 @@ def analyze_listing_images(listing_id: int) -> dict:
         db.close()
 
 
+_PENDING_EXPIRES = 5 * 3600 + 1800  # antes del turno siguiente, para no repetir
+
+
 @celery_app.task(name="images.analyze_pending")
-def analyze_pending_listings(limit: int = 50) -> dict:
-    """Encola los listings ACTIVE que el detector actual aún no ha mirado."""
+def analyze_pending_listings(limit: int = 2000) -> dict:
+    """Encola los anuncios sin la nota de fotos actual: activos primero, luego el histórico.
+
+    En 0,2 vCPU salen unos 460 coches por hora; lo que no dé tiempo a mirar caduca
+    y se vuelve a encolar en el turno siguiente.
+    """
     if not settings.cv_enabled:
         return {"status": "cv_disabled", "enqueued": 0}
     try:
@@ -651,29 +687,23 @@ def analyze_pending_listings(limit: int = 50) -> dict:
     try:
         candidates = db.scalars(
             select(Listing.id)
-            .outerjoin(
-                PhotoAnalysis,
-                and_(
-                    PhotoAnalysis.listing_id == Listing.id,
-                    PhotoAnalysis.model_version == MODEL_VERSION,
-                ),
-            )
             .where(
-                Listing.status == ListingStatus.ACTIVE,
-                Listing.is_historical.is_(False),
-                PhotoAnalysis.id.is_(None),
+                func.coalesce(Listing.photo_signals["value_version"].astext, "")
+                != PHOTO_VALUE_VERSION,
                 Listing.duplicate_of_id.is_(None),
-                # No gastar visión en coches ya descartados por el texto.
-                func.coalesce(Listing.text_signals["has_problem"].astext, "") != "true",
             )
-            .order_by(Listing.cross_border_margin.desc().nullslast(), Listing.id.desc())
+            .order_by(
+                (Listing.status == ListingStatus.ACTIVE).desc(),
+                Listing.cross_border_margin.desc().nullslast(),
+                Listing.id.desc(),
+            )
             .limit(limit)
         ).all()
     finally:
         db.close()
 
     for listing_id in candidates:
-        _enqueue_analyze(listing_id)
+        analyze_listing_images.apply_async((listing_id,), expires=_PENDING_EXPIRES)
     logger.info("images.analyze_pending: %s listings encolados", len(candidates))
     return {"status": "enqueued", "enqueued": len(candidates)}
 

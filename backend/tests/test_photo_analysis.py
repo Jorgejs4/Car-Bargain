@@ -22,28 +22,28 @@ def test_aggregate_no_damage_detected() -> None:
     assert signals["analyzed_images"] == 3
 
 
-def test_single_damage_not_enough() -> None:
-    """Una sola foto con daño no marca el coche como dañado (evita falsos positivos)."""
+def test_one_exterior_photo_is_enough_but_interior_needs_two() -> None:
     signals = aggregate_photo_signals(
-        [_result("sin daños", 0.9), _result("óxido", 0.8)]
+        [_result("sin daños", 0.9), _result("óxido", 0.6), _result("tapicería dañada", 0.9)]
     )
-    assert signals["has_visible_damage"] is False
-    assert signals["damaged_images"] == 1
+    assert signals["has_visible_damage"] is True
+    assert signals["damage_types"] == ["óxido"]
+    assert signals["has_interior_damage"] is False
 
 
 def test_aggregate_with_damage() -> None:
     signals = aggregate_photo_signals(
-        [_result("sin daños", 0.9), _result("abolladura", 0.8), _result("óxido", 0.75)]
+        [_result("sin daños", 0.9), _result("abolladura", 0.8), _result("óxido", 0.85)]
     )
 
     assert signals["has_visible_damage"] is True
     assert signals["damage_types"] == ["abolladura", "óxido"]
-    assert signals["photo_damage_prob"] == 0.8
+    assert signals["photo_damage_prob"] == 0.85
     assert signals["analyzed_images"] == 3
 
 
 def test_aggregate_respects_damage_prob_min(monkeypatch) -> None:
-    monkeypatch.setattr(settings, "damage_prob_min", 0.5)
+    monkeypatch.setattr(settings, "exterior_damage_prob_min", 0.5)
     signals = aggregate_photo_signals([_result("roces", 0.3)])
 
     assert signals["has_visible_damage"] is False
@@ -57,7 +57,7 @@ def test_risk_zero_without_evidence() -> None:
 
 
 def test_risk_from_photo_damage() -> None:
-    signals = aggregate_photo_signals([_result("abolladura", 0.8), _result("roces", 0.75)])
+    signals = aggregate_photo_signals([_result("abolladura", 0.8), _result("roces", 0.85)])
     risk, needs_review = evaluate_damage_risk(signals, None)
 
     assert risk == 0.9  # 0.5 base + 0.2*2 tipos de daño = 0.9
@@ -74,7 +74,7 @@ def test_risk_from_text_damage() -> None:
 
 def test_contradiction_photo_damages_and_text_says_clean(monkeypatch) -> None:
     monkeypatch.setattr(settings, "contradiction_tolerance", 0.3)
-    photo = aggregate_photo_signals([_result("óxido", 0.9), _result("roces", 0.7)])
+    photo = aggregate_photo_signals([_result("óxido", 0.9), _result("roces", 0.85)])
     text = {"accident_free": True, "has_accident": False, "text_contradiction": False}
 
     risk, needs_review = evaluate_damage_risk(photo, text)

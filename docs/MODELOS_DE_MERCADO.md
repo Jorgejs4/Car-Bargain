@@ -14,7 +14,7 @@ El resultado se guarda en `listings.market_analysis`.
    impuesto, inspección y gestión.
 
 Un comparable es del mismo modelo y combustible, con año y potencia parecidos.
-Su precio se lleva al año, kilometraje y potencia del coche valorado. Hacen
+Su precio se lleva al año, kilometraje, potencia y nota de fotos del coche valorado. Hacen
 falta al menos 3; con 5 o más muy parecidos la confianza es alta. Sin ellos no
 se da valor.
 
@@ -75,8 +75,27 @@ hay que contrastarlos con presupuestos reales.
 
 ## Fotos
 
-CLIP clasifica cada foto como exterior, interior u otra, y busca en el exterior
-abolladuras, roces, óxido y cristales rotos, y en el interior tapicería dañada,
-desgaste y suciedad. Es una señal de apoyo. Está comprobado que apenas da falsas
-alarmas en coches normales; **no está medido cuántos daños reales se le
-escapan**. Para eso hacen falta fotos etiquetadas de coches dañados.
+Dan dos cosas distintas:
+
+- **Avisos de daño** (`DETECTOR_DANOS.md`): sacan al coche de «Solo oportunidades», pero no
+  cambian su valor. Con 80 coches avisados el efecto en el precio fue -1,7 % ± 3,9: nada
+  que se pueda afirmar.
+- **Nota de las fotos** (`photo_value.py`): ajusta el precio de los comparables, con un tope
+  del 25 %. Es una regresión sobre los vectores CLIP de las fotos, entrenada con lo que cada
+  anuncio pide de más o de menos frente a sus comparables. Recoge el estado y también el
+  acabado y el equipamiento que se ven: no los separa. Si falta la nota, no se ajusta.
+
+Error mediano sobre el precio del anuncio (diciembre de 2026, 2.900 coches), en coches que
+no se usaron para entrenar:
+
+| Prueba | Sin fotos | Con fotos | Cambio, IC 95 % |
+| --- | --- | --- | --- |
+| 1.160 anuncios más nuevos | 9,59 % | 8,78 % | -1,30 a -0,39 |
+| De ellos, España | 9,43 % | 8,37 % | -1,58 a -0,54 |
+| De ellos, resto | 10,01 % | 9,64 % | -1,29 a +0,46 |
+| 1.050 de modelos no vistos | 9,63 % | 9,07 % | -1,09 a -0,06 |
+
+Fuera de España la mejora no está demostrada. Para repetir el entrenamiento:
+`backend/scripts/train_photo_value.py`. Al cambiar los pesos se sube `PHOTO_VALUE_VERSION` y
+el worker vuelve a puntuar todos los anuncios, activos primero. Los que ya no tienen fotos en
+el portal quedan sin nota.

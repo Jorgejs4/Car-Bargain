@@ -1,5 +1,8 @@
 """Modelos por país, modelo europeo, costes de importación y reparaciones."""
 
+import math
+from dataclasses import replace
+
 import pytest
 from app.engines.import_costs import estimate_import, supported_destinations
 from app.engines.repairs import RepairEstimate, estimate_repairs
@@ -357,3 +360,25 @@ def test_repeated_ads_do_not_count_as_comparables_at_another_price() -> None:
     copies = [_row(10 + i, "ES", 19_490 + 100 * i, km=130_948) for i in range(4)]
     models = MarketModels([*copies, *_market("ES", 15_000, 30, n=3)])
     assert models.local(copies[0])["ES"].comparables == 3
+
+
+def test_photos_move_the_value_between_similar_cars() -> None:
+    plain = _market("ES", 18_000, 20, n=8)
+    market = [replace(car, photo_value=0.0) for car in plain]
+
+    def value(note: float | None, cars: list[MarketRow]) -> float:
+        car = _row(1, "ES", 15_000, photo_value=note)
+        return MarketModels([car, *cars]).local(car)["ES"].value
+
+    base = value(None, market)
+    assert value(0.05, market) == pytest.approx(base * math.exp(0.05))
+    assert value(-0.05, market) == pytest.approx(base * math.exp(-0.05))
+    assert value(-3.0, market) == pytest.approx(base * math.exp(-0.25))  # con tope
+    assert value(0.05, plain) == pytest.approx(base)  # comparables sin nota: no se ajusta
+
+
+def test_photo_effect_is_relative_to_the_model() -> None:
+    cars = [_row(i, "ES", 18_000, km=100_000 + i, photo_value=2.0) for i in range(2, 12)]
+    car = _row(1, "ES", 18_000, photo_value=2.1)
+    assert analyze(car, MarketModels([car, *cars]))["photo_effect"] == pytest.approx(0.1052, abs=1e-4)
+    assert analyze(_row(1, "ES", 18_000), MarketModels(cars))["photo_effect"] is None

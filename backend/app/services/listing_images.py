@@ -70,13 +70,13 @@ def _image_client() -> httpx.Client:
 
 
 def ensure_local_images(source: str, source_listing_id: str, urls: list[str]) -> dict:
-    """Garantiza las imágenes locales y devuelve `{images, downloaded, failed}`.
+    """Garantiza las imágenes locales y devuelve `{images, downloaded, failed, gone}`.
 
     `images` solo incluye las que están disponibles localmente:
-    `[{"url": ..., "local_path": ...}]`.
+    `[{"url": ..., "local_path": ...}]`. `gone` cuenta las que el portal ya ha borrado.
     """
     if not urls:
-        return {"images": [], "downloaded": 0, "failed": 0}
+        return {"images": [], "downloaded": 0, "failed": 0, "gone": 0}
 
     manifest = _load_manifest(source, source_listing_id)
 
@@ -85,7 +85,7 @@ def ensure_local_images(source: str, source_listing_id: str, urls: list[str]) ->
         return bool(rec and rec.get("status") == "ok" and Path(rec.get("local_path") or "").exists())
 
     pending = [url for url in urls if not _available(url)]
-    downloaded, failed = 0, 0
+    downloaded, failed, gone = 0, 0, 0
 
     if pending:
         with _image_client() as client:
@@ -105,6 +105,8 @@ def ensure_local_images(source: str, source_listing_id: str, urls: list[str]) ->
                     logger.warning("Imagen %s de %s/%s falló: %s", url, source, source_listing_id, exc)
                     manifest[url] = {"local_path": None, "status": "failed", "error": str(exc)}
                     failed += 1
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        gone += exc.response.status_code in (404, 410)
 
         save_manifest(
             source,
@@ -124,4 +126,4 @@ def ensure_local_images(source: str, source_listing_id: str, urls: list[str]) ->
         for url in urls
         if _available(url)
     ]
-    return {"images": images, "downloaded": downloaded, "failed": failed}
+    return {"images": images, "downloaded": downloaded, "failed": failed, "gone": gone}

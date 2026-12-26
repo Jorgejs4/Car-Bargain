@@ -157,6 +157,8 @@ export interface MarketAnalysis {
   repair: { cost: number; damages: string[] };
   destinations: ImportDestination[];
   warnings: MarketWarning[];
+  /** Lo que suben o bajan las fotos el valor frente a la mediana del modelo (0,05 = 5 %). */
+  photo_effect?: number | null;
 }
 
 export interface ImportBreakdown {
