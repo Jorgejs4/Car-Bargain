@@ -82,6 +82,8 @@ def _build_conditions(
         conditions.append(Vehicle.model.ilike(f"%{model}%"))
     if variant:
         conditions.append(Vehicle.variant.ilike(f"%{variant}%"))
+    # Un coche anunciado en varias ciudades sale una sola vez.
+    conditions.append(Listing.duplicate_of_id.is_(None))
     if country:
         conditions.append(Listing.country == country.upper())
     if price_min is not None:

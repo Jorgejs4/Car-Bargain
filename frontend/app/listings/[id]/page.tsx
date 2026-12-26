@@ -186,7 +186,7 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
           <p className="mt-4 text-sm">Reparación estimada ({analysis.repair.damages.join(", ")}): <span className="font-semibold">{fmtMoney(analysis.repair.cost)}</span></p>
         )}
         <p className="mt-5 text-sm text-muted">
-          De más barato a más caro. Son precios de anuncio ajustados al año, los kilómetros y la potencia de este coche, no precios de venta cerrada.
+          De más barato a más caro. Son precios de anuncio ajustados al año, los kilómetros y la potencia de este coche, no precios de venta cerrada. El margen usa un precio de venta más prudente, que mejora a dos de cada tres coches parecidos, y pide al menos 8.
         </p>
       </Panel>
 
@@ -199,7 +199,7 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
                 <div className="min-w-0 flex-1">
                   <h3 className="font-semibold">{countryName(d.country)}</h3>
                   <p className="text-sm text-muted">
-                    Venta estimada {fmtMoney(d.sale_value)}
+                    Venta prudente {fmtMoney(d.sale_value)}
                     {d.margin != null && `, coste total ${fmtMoney(d.total_cost)}`}
                   </p>
                 </div>

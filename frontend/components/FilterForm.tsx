@@ -1,10 +1,10 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { Suspense, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, useEffect, useOptimistic, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { fetchBrands, fetchModels, fetchVariants, saveSearch } from "@/lib/api";
 import { brandLabel, FUEL_OPTIONS, SELLER_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
-import { buttonPrimary, buttonSecondary, controlClass, Field, linkClass, Notice } from "@/components/ui";
+import { buttonSecondary, controlClass, Field, linkClass, Notice } from "@/components/ui";
 import { loginHref, useSession } from "@/lib/session";
 
 const REGION_OPTIONS = [
@@ -26,10 +26,12 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
-  const [values, setValues] = useState<Record<FilterKey, string>>(
-    () => Object.fromEntries(TEXT_FILTERS.map((key) => [key, searchParams.get(key) ?? ""])) as Record<FilterKey, string>,
-  );
-  const [onlyDeals, setOnlyDeals] = useState(searchParams.get("gangas") !== "no");
+  // La dirección manda. Mientras llegan los resultados se enseña ya lo elegido.
+  const [pending, startTransition] = useTransition();
+  const [query, setQuery] = useOptimistic(searchParams.toString());
+  const params = new URLSearchParams(query);
+  const values = Object.fromEntries(TEXT_FILTERS.map((key) => [key, params.get(key) ?? ""])) as Record<FilterKey, string>;
+  const onlyDeals = params.get("gangas") !== "no";
   const [open, setOpen] = useState(false);
   const [brands, setBrands] = useState<string[]>([]);
   const [models, setModels] = useState<string[]>([]);
@@ -48,31 +50,29 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
     if (brand && model) void fetchVariants(brand, model).then(setVariants).catch(() => setVariants([]));
   }, [brand, model]);
 
+  function apply(changes: Record<string, string>) {
+    const next = new URLSearchParams(query);
+    for (const [key, value] of Object.entries(changes)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
+    }
+    if (next.toString() === query) return;
+    next.delete("page");
+    startTransition(() => {
+      setQuery(next.toString());
+      router.push(`${pathname}?${next}`, { scroll: false });
+    });
+  }
+
   function set(key: FilterKey, value: string) {
-    setValues((current) => ({
-      ...current,
+    apply({
       [key]: value,
       ...(key === "brand" ? { model: "", variant: "" } : key === "model" ? { variant: "" } : {}),
-    }));
-  }
-
-  function currentParams(): Record<string, string> {
-    const params: Record<string, string> = {};
-    for (const key of TEXT_FILTERS) if (values[key]) params[key] = values[key];
-    const sort = searchParams.get("sort");
-    if (sort) params.sort = sort;
-    if (mode === "home" && !onlyDeals) params.gangas = "no";
-    return params;
-  }
-
-  function apply(event: FormEvent) {
-    event.preventDefault();
-    router.push(`${pathname}?${new URLSearchParams(currentParams())}`);
-    setOpen(false);
+    });
   }
 
   const activeCount =
-    TEXT_FILTERS.filter((key) => searchParams.get(key)).length + (searchParams.get("gangas") === "no" ? 1 : 0);
+    TEXT_FILTERS.filter((key) => values[key]).length + (mode === "home" && !onlyDeals ? 1 : 0);
 
   const select = (key: FilterKey, label: string, options: { value: string; label: string }[], all: string, disabled = false) => (
     <Field label={label}>
@@ -86,16 +86,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
   );
   const plain = (items: string[]) => items.map((item) => ({ value: item, label: item }));
   const number = (key: FilterKey, label: string, placeholder: string) => (
-    <input
-      aria-label={label}
-      className={controlClass}
-      type="number"
-      inputMode="numeric"
-      min={0}
-      value={values[key]}
-      placeholder={placeholder}
-      onChange={(e) => set(key, e.target.value)}
-    />
+    <NumberInput label={label} placeholder={placeholder} value={values[key]} onApply={(value) => set(key, value)} />
   );
 
   return (
@@ -111,10 +102,10 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
         <span className="text-sm text-link">{open ? "Ocultar" : "Mostrar"}</span>
       </button>
 
-      <form id="filtros" onSubmit={apply} className={`${open ? "block" : "hidden"} space-y-5 p-4 lg:block lg:p-5`}>
+      <div id="filtros" className={`${open ? "block" : "hidden"} space-y-5 p-4 lg:block lg:p-5`}>
         {mode === "home" && (
           <label className="flex items-start gap-3 text-sm">
-            <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-primary" checked={onlyDeals} onChange={(e) => setOnlyDeals(e.target.checked)} />
+            <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-primary" checked={onlyDeals} onChange={(e) => apply({ gangas: e.target.checked ? "" : "no" })} />
             <span>
               <span className="font-semibold">Solo oportunidades</span>
               <span className="block text-muted">Dejan margen al venderlos en España y no declaran problemas.</span>
@@ -146,19 +137,59 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <button type="submit" className={`${buttonPrimary} flex-1`}>Aplicar filtros</button>
-          <button type="button" onClick={() => { router.push(pathname); setOpen(false); }} disabled={!activeCount} className={buttonSecondary}>
+          <button type="button" onClick={() => setOpen(false)} className={`${buttonSecondary} flex-1 lg:hidden`}>Ver resultados</button>
+          <button
+            type="button"
+            onClick={() => apply(Object.fromEntries([...TEXT_FILTERS, "gangas"].map((key) => [key, ""])))}
+            disabled={!activeCount}
+            className={`${buttonSecondary} flex-1`}
+          >
             Quitar filtros
           </button>
         </div>
-      </form>
+        <p role="status" className="min-h-5 text-sm text-muted">{pending && "Actualizando resultados…"}</p>
+      </div>
 
       {mode === "home" && (
         <div className={`${open ? "block" : "hidden"} border-t border-line p-4 lg:block lg:p-5`}>
-          <SaveSearch filters={currentParams} />
+          <SaveSearch filters={Object.fromEntries([...params].filter(([key]) => key !== "page"))} />
         </div>
       )}
     </div>
+  );
+}
+
+const TYPING_DELAY_MS = 600;
+
+/** Número que se aplica solo al dejar de escribir, con Intro o al salir del campo. */
+function NumberInput({ label, value, placeholder, onApply }: { label: string; value: string; placeholder: string; onApply: (value: string) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  function applyNow() {
+    clearTimeout(timer.current);
+    if (draft !== null) onApply(draft);
+  }
+
+  return (
+    <input
+      aria-label={label}
+      className={controlClass}
+      type="number"
+      inputMode="numeric"
+      min={0}
+      value={draft ?? value}
+      placeholder={placeholder}
+      onChange={(e) => {
+        const next = e.target.value;
+        setDraft(next);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => onApply(next), TYPING_DELAY_MS);
+      }}
+      onKeyDown={(e) => { if (e.key === "Enter") applyNow(); }}
+      onBlur={() => { applyNow(); setDraft(null); }}
+    />
   );
 }
 
@@ -171,7 +202,7 @@ function Range({ legend, children }: { legend: string; children: ReactNode }) {
   );
 }
 
-function SaveSearch({ filters }: { filters: () => Record<string, string> }) {
+function SaveSearch({ filters }: { filters: Record<string, string> }) {
   const router = useRouter();
   const session = useSession();
   const [name, setName] = useState("");
@@ -181,7 +212,7 @@ function SaveSearch({ filters }: { filters: () => Record<string, string> }) {
     event.preventDefault();
     setState("saving");
     try {
-      await saveSearch(name.trim(), filters());
+      await saveSearch(name.trim(), filters);
       setName("");
       setState("saved");
     } catch {
@@ -210,15 +241,10 @@ function SaveSearch({ filters }: { filters: () => Record<string, string> }) {
   );
 }
 
-function KeyedFilterForm({ mode }: { mode: FilterMode }) {
-  // Al abrir otra búsqueda o ir atrás, el formulario refleja la dirección actual.
-  return <FilterFormInner key={useSearchParams().toString()} mode={mode} />;
-}
-
 export function FilterForm({ mode }: { mode: FilterMode }) {
   return (
     <Suspense fallback={<div className="h-12 rounded-lg bg-surface lg:h-[40rem]" />}>
-      <KeyedFilterForm mode={mode} />
+      <FilterFormInner mode={mode} />
     </Suspense>
   );
 }

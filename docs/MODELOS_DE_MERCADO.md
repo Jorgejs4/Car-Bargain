@@ -28,11 +28,28 @@ aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
 
     margen = venta estimada en España - compra - importación
 
-- La venta es el modelo local de España, con las reparaciones descontadas. Sin
-  comparables españoles no hay margen: el valor europeo no lo sustituye.
+- La venta es **prudente**: el precio que mejora a dos de cada tres coches
+  parecidos en España, con las reparaciones descontadas. Exige 8 comparables
+  (`MIN_SALE_COMPARABLES`); con menos, no hay margen.
+- Motivo (diciembre de 2026, 386 Audi A3 españoles): con menos de 8 comparables
+  y la mediana, el margen anunciado era casi el doble del real. Al ordenar por
+  margen suben los coches más sobrevalorados, no los mejores.
+- Para reunir comparables, `scrape.autoscout24_spain` busca a fondo en España
+  (40 páginas, 2 modelos por turno, 5 s entre páginas) y guarda un anuncio por
+  coche. Un 403 detiene la búsqueda.
 - Un coche que ya está en España no paga importación.
 - `Listing.roi` es el margen entre lo invertido (compra más importación).
 - No incluye los impuestos de la reventa, la garantía ni el tiempo en venta.
+
+## Anuncios repetidos
+
+Flexicar, Autohero, OcasionPlus y otras cadenas anuncian cada coche en todas sus
+ciudades: en diciembre de 2026 eran 399 de 799 anuncios de Audi A3 en España. El
+motor los reconoce por marca, modelo, país, año y kilómetros, con un precio que no
+difiera más del 10 % (o idéntico si los kilómetros son redondos). Guarda en
+`listings.duplicate_of_id` el anuncio que representa al coche: el activo más
+barato. Los demás se conservan, pero no salen en listas ni avisos ni cuentan como
+comparables.
 
 ## Qué queda fuera
 

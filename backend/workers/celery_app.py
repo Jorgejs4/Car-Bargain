@@ -48,6 +48,10 @@ celery_app.conf.beat_schedule = {
         "schedule": crontab(hour=_HOURS, minute=0),
         "kwargs": {"max_pages": 1, "save_raw_response": _SAVE_RAW},
     },
+    "scrape-autoscout24-spain": {
+        "task": "scrape.autoscout24_spain",
+        "schedule": crontab(hour=_HOURS, minute=20),
+    },
     "scrape-coches-net": {
         "task": "scrape.coches_net",
         "schedule": crontab(hour=_HOURS, minute=5),
@@ -87,7 +91,12 @@ for _entry in celery_app.conf.beat_schedule.values():
     _entry["options"] = {"expires": 5 * 3600}
 
 if settings.scraper_scheduler.lower() == "github":
-    for _name in ("scrape-mobile-de", "scrape-autoscout24", "scrape-coches-net"):
+    for _name in (
+        "scrape-mobile-de",
+        "scrape-autoscout24",
+        "scrape-autoscout24-spain",
+        "scrape-coches-net",
+    ):
         celery_app.conf.beat_schedule.pop(_name, None)
 
 celery_app.autodiscover_tasks(["workers"])

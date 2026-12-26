@@ -203,3 +203,23 @@ def test_targeted_search_url() -> None:
     assert url.startswith("https://www.autoscout24.es/lst/volkswagen/golf?")
     assert "cy=D" in url
     assert "damaged_listing=exclude" in url
+
+
+def test_deep_search_waits_between_pages_and_stops_at_the_last_one(fixture_state, monkeypatch) -> None:
+    from scrapers.autoscout24 import scraper as module
+
+    waits: list[float] = []
+    monkeypatch.setattr(module.time, "sleep", waits.append)
+    pages: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        pages.append(request.url.params["page"])
+        state = fixture_state if len(pages) <= 3 else {"props": {"pageProps": {"listings": []}}}
+        return httpx.Response(200, text=_srp_html(state))
+
+    scraper = AutoScout24Scraper(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    listings = scraper.run(max_pages=40, country_codes=["E"], models=["audi/a3"])
+
+    assert pages == ["1", "2", "3", "4"]
+    assert waits == [5.0, 5.0, 5.0]
+    assert len(listings) == 6

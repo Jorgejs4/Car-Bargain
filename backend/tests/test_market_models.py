@@ -112,7 +112,7 @@ def test_same_car_posted_in_several_cities_counts_once() -> None:
 def test_import_margin_only_where_taxes_are_modelled() -> None:
     car = _row(1, "DE", 12_000)
     analysis = analyze(
-        car, MarketModels([car, *_market("ES", 18_000, 20), *_market("FR", 19_000, 30)])
+        car, MarketModels([car, *_market("ES", 18_000, 20, n=8), *_market("FR", 19_000, 30, n=8)])
     )
     spain, france = analysis["destinations"]
 
@@ -171,7 +171,7 @@ def test_repairs_count_each_damage_once_and_need_visible_damage() -> None:
 def test_score_all_writes_the_analysis(db_session) -> None:
     ids = {}
     for country, price in (("DE", 12_000), ("ES", 18_000)):
-        for i in range(6):
+        for i in range(9):
             vehicle = helpers.make_vehicle(db_session, model="320")
             vehicle.co2_g_km = 115
             listing = helpers.make_listing(
@@ -188,7 +188,7 @@ def test_score_all_writes_the_analysis(db_session) -> None:
 
     result = score_all(db_session)
 
-    assert result["listings"] == 13
+    assert result["listings"] == 19
     assert result["excluded"] == 1
     german = db_session.get(Listing, ids["DE", 0])
     assert float(german.predicted_price) == pytest.approx(12_000, abs=5)
@@ -201,7 +201,7 @@ def test_score_all_writes_the_analysis(db_session) -> None:
 def test_unread_ads_never_get_an_import_margin(db_session) -> None:
     unread = helpers.make_listing(db_session, vehicle=helpers.make_vehicle(db_session, model="320"))
     helpers.make_snapshot(db_session, unread, price=12_000)
-    for i in range(5):
+    for i in range(8):
         listing = helpers.make_listing(
             db_session,
             vehicle=helpers.make_vehicle(db_session, model="320"),
@@ -248,3 +248,92 @@ def test_auction_bids_are_not_prices(db_session) -> None:
     models = MarketModels([bid, *_market("DE", 14_000, 10)])
     assert models.local(_row(2, "DE", 12_000))["DE"].comparables == 5
     assert "auction" in analyze(bid, models)["warnings"]
+
+
+def test_a_margin_needs_enough_cars_like_it_in_the_country_of_sale() -> None:
+    """Con 3 o 4 comparables, casi la mitad del margen anunciado no existía."""
+    car = _row(1, "DE", 12_000)
+    few = analyze(car, MarketModels([car, *_market("ES", 18_000, 20, n=7)]))
+    assert few["markets"]["ES"]["value"] == 18_000  # se enseña como orientación
+    assert few["destinations"] == []
+
+    enough = analyze(car, MarketModels([car, *_market("ES", 18_000, 20, n=8)]))
+    assert enough["destinations"][0]["margin"] == 4_950
+
+
+def test_the_sale_is_priced_to_compete_not_at_the_average() -> None:
+    car = _row(1, "DE", 12_000)
+    ads = [_row(20 + i, "ES", 15_000 + 500 * i, km=None) for i in range(9)]
+    analysis = analyze(car, MarketModels([car, *ads]))
+    assert analysis["markets"]["ES"]["value"] == 17_000
+    assert analysis["markets"]["ES"]["sale_value"] == 16_000
+    assert analysis["destinations"][0]["sale_value"] == 16_000
+
+
+def test_wider_search_when_the_closest_cars_are_too_few() -> None:
+    near = _market("ES", 18_000, 20, n=4)
+    older = [_row(40 + i, "ES", 14_000, year=2015, km=None) for i in range(6)]
+    assert MarketModels([*near, *older]).local(_row(1, "DE", 12_000))["ES"].comparables == 10
+
+
+def test_spanish_cars_have_a_margin_without_import_costs(db_session) -> None:
+    listings = []
+    for i in range(9):
+        listing = helpers.make_listing(
+            db_session,
+            vehicle=helpers.make_vehicle(db_session, model="320"),
+            country="ES",
+            text_signals=CLEAN,
+        )
+        price = 14_000 if i == 0 else 18_000
+        helpers.make_snapshot(db_session, listing, price=price, mileage=50_000 + i)
+        listings.append(listing)
+
+    score_all(db_session)
+
+    assert float(listings[0].margin) == pytest.approx(4_000, abs=5)
+    assert listings[0].total_cost_es is None
+
+
+def test_the_same_car_in_several_branches_is_one_offer(db_session) -> None:
+    """Flexicar y otras cadenas anuncian cada coche en todas sus ciudades."""
+    from app.models import ListingStatus
+
+    def ad(source_id: str, price: float, mileage: int = 130_948, country: str = "ES", **kwargs) -> Listing:
+        listing = helpers.make_listing(
+            db_session,
+            vehicle=helpers.make_vehicle(db_session, model="320"),
+            source_listing_id=source_id,
+            country=country,
+            text_signals=CLEAN,
+            **kwargs,
+        )
+        helpers.make_snapshot(db_session, listing, price=price, mileage=mileage)
+        return listing
+
+    retired = ad("retirado", 14_000, status=ListingStatus.STALE)
+    sevilla = ad("sevilla", 15_000)
+    madrid = ad("madrid", 15_000)
+    cheaper = ad("valencia", 14_800)
+    # Otro precio muy distinto, otro país u otros kilómetros: no es el mismo anuncio.
+    others = [
+        ad("canarias", 12_000),
+        ad("italia", 15_000, country="IT"),
+        ad("otro", 15_000, mileage=130_949),
+        # Con kilómetros redondos coincidir es fácil: ha de ser igual el precio.
+        ad("redondo-a", 15_000, mileage=130_000),
+        ad("redondo-b", 15_100, mileage=130_000),
+    ]
+
+    score_all(db_session)
+
+    # Se queda el activo más barato, y uno retirado no tapa a los que siguen a la venta.
+    assert cheaper.duplicate_of_id is None
+    assert {retired.duplicate_of_id, sevilla.duplicate_of_id, madrid.duplicate_of_id} == {cheaper.id}
+    assert [other.duplicate_of_id for other in others] == [None] * 5
+
+
+def test_repeated_ads_do_not_count_as_comparables_at_another_price() -> None:
+    copies = [_row(10 + i, "ES", 19_490 + 100 * i, km=130_948) for i in range(4)]
+    models = MarketModels([*copies, *_market("ES", 15_000, 30, n=3)])
+    assert models.local(copies[0])["ES"].comparables == 3

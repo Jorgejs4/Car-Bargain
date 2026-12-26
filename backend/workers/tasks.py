@@ -56,6 +56,7 @@ from scrapers.base.condition import (
 )
 from scrapers.base.detail import seller_text
 from scrapers.base.interfaces import BaseScraper
+from scrapers.base.models import NormalizedListing
 from scrapers.coches_net.scraper import CochesNetScraper
 from scrapers.mobile_de.scraper import MobileDeScraper
 from sqlalchemy import func, or_, select
@@ -142,9 +143,9 @@ def scrape_mobile_de(
     )
 
 
-def models_for_run(now: float | None = None) -> list[str]:
+def models_for_run(now: float | None = None, size: int | None = None) -> list[str]:
     """Modelos de este turno. Rotan cada seis horas, sin guardar estado."""
-    models, size = settings.scraper_target_models, settings.scraper_models_per_run
+    models, size = settings.scraper_target_models, size or settings.scraper_models_per_run
     if len(models) <= size:
         return list(models)
     start = int((time.time() if now is None else now) // (6 * 3600)) * size
@@ -171,6 +172,40 @@ def scrape_autoscout24(
         enqueue_image_downloads=enqueue_image_downloads,
         scraper_kwargs={"country_codes": ["EU"], "models": models_for_run() or None},
     )
+
+
+@celery_app.task(
+    name="scrape.autoscout24_spain",
+    autoretry_for=(httpx.HTTPError,),
+    retry_backoff=True,
+    retry_kwargs={"max_retries": 1},
+)
+def scrape_autoscout24_spain() -> dict:
+    """Busca a fondo en España: sin muchos comparables no se sabe por cuánto vender.
+
+    No encola las fichas: `text.enrich_pending` las va leyendo con su cupo.
+    """
+    return _run_scrape(
+        "autoscout24",
+        AutoScout24Scraper(),
+        max_pages=settings.scraper_spain_pages,
+        save_raw_response=False,
+        enqueue_image_downloads=False,
+        unique_cars=True,
+        scraper_kwargs={
+            "country_codes": ["E"],
+            "models": models_for_run(size=settings.scraper_spain_models_per_run),
+        },
+    )
+
+
+def _unique_cars(listings: list[NormalizedListing]) -> list[NormalizedListing]:
+    """Un anuncio por coche: las cadenas repiten el mismo en cada ciudad."""
+    cars: dict[tuple, NormalizedListing] = {}
+    for listing in listings:
+        key = (listing.brand, listing.model, listing.year, listing.mileage, listing.price)
+        cars.setdefault(key if listing.mileage else (listing.source_listing_id,), listing)
+    return list(cars.values())
 
 
 @celery_app.task(
@@ -201,6 +236,7 @@ def _run_scrape(
     max_pages: int,
     save_raw_response: bool,
     enqueue_image_downloads: bool,
+    unique_cars: bool = False,
     scraper_kwargs: dict | None = None,
 ) -> dict:
     """Ejecuta un scraper genérico: lock → fetch → ingesta → imágenes → resumen."""
@@ -215,6 +251,8 @@ def _run_scrape(
 
     try:
         listings = scraper.run(max_pages=max_pages, on_page=_save_raw, **(scraper_kwargs or {}))
+        if unique_cars:
+            listings = _unique_cars(listings)
 
         db = SessionLocal()
         try:
@@ -369,7 +407,11 @@ def pending_text_ids(db: Session, limit: int) -> list[int]:
             )
             # Primero los que más margen prometen: son los que urge confirmar.
             .order_by(
-                (Listing.predicted_price_es - Listing.total_cost_es).desc().nullslast(),
+                func.coalesce(
+                    Listing.predicted_price_es - Listing.total_cost_es, Listing.absolute_margin
+                )
+                .desc()
+                .nullslast(),
                 Listing.last_seen_at.desc().nullslast(),
             )
             .limit(limit)

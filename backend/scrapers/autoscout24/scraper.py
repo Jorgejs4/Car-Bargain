@@ -126,7 +126,7 @@ class AutoScout24Scraper(BaseScraper):
         - `models`: modelos a buscar ("volkswagen/golf"); sin ellos, los anuncios
           generales de cada país.
         - `on_page(page, html)`: se invoca con el raw de cada página.
-        - Entre búsquedas se espera `country_delay` segundos. Un 403 detiene la
+        - Entre páginas y entre búsquedas se espera `country_delay` segundos. Un 403 detiene la
           ejecución: insistir tras un bloqueo solo lo alarga.
         """
         if country_codes is None:
@@ -143,10 +143,14 @@ class AutoScout24Scraper(BaseScraper):
 
             try:
                 for page in range(1, max_pages + 1):
+                    if page > 1:
+                        time.sleep(self._country_delay)
                     html = self._fetch(self._build_url(page, cy, model))
                     if on_page is not None:
                         on_page(page, html)
                     records = self.parser.parse(html)
+                    if not records:
+                        break  # ya no quedan anuncios
                     mapped = 0
                     for record in records:
                         try:
