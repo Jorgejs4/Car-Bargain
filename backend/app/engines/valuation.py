@@ -18,6 +18,8 @@ Reglas:
   comparables (`has_problem`).
 - La nota de las fotos (`photo_value.py`) ajusta el precio de los comparables igual
   que el año o los kilómetros. Sin nota en alguno de los dos coches, no se ajusta.
+- Pesan más los comparables cuya versión se escribe parecida: así un acabado básico
+  no se valora con los caros, ni una generación con la siguiente.
 - Los desperfectos del texto se descuentan como coste de reparación.
 - Sin comparables suficientes no se da valor: nunca se inventa un precio.
 - Los valores son precios de *anuncio*, no de venta cerrada.
@@ -25,6 +27,7 @@ Reglas:
 
 import logging
 import math
+import re
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -50,7 +53,7 @@ from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v5"
+MODEL_VERSION = "market-v6"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -77,6 +80,9 @@ _SALE_QUANTILE = 1 / 3
 _YEAR_RATE = 0.07  # valor por año de diferencia
 _KM_RATE_PER_10K = 0.03  # valor por cada 10.000 km de diferencia
 _POWER_ELASTICITY = 0.4
+# Cuánto más pesa un comparable cuya versión se escribe igual (e^2, unas 7 veces) que
+# otro sin nada en común. Ajustado con cinco modelos y comprobado con otros cinco.
+_VERSION_WEIGHT = 2.0
 # Tope del ajuste por fotos: unas fotos raras no pueden cambiar el valor sin límite.
 _MAX_PHOTO_ADJUSTMENT = 0.25
 _MIN_PHOTO_REFERENCES = 8
@@ -117,6 +123,7 @@ class MarketRow:
     recent: bool = True  # visto hace poco: su precio todavía dice algo del mercado
     photo_value: float | None = None  # nota de las fotos, en logaritmo del precio
     financed_price: float | None = None  # el publicado, si `price` es el de contado
+    version: str | None = None  # como la escribe el anuncio: "S line 35 TDI"
 
     @property
     def listed_price(self) -> float:
@@ -161,6 +168,12 @@ def _conflict(a: str | None, b: str | None) -> bool:
 # sus ciudades: en diciembre de 2026 eran la mitad de los Audi A3 de España.
 _SAME_CAR_PRICE_GAP = 0.10
 _MIN_CROSS_COUNTRY_KM = 1000
+# Por debajo está a estrenar: los kilómetros no distinguen un coche de otro.
+_MIN_USED_KM = 100
+
+
+def _used_km(row: MarketRow) -> int | None:
+    return row.km if row.km and row.km >= _MIN_USED_KM else None
 
 
 def _same_car(a: MarketRow, b: MarketRow) -> bool:
@@ -168,7 +181,17 @@ def _same_car(a: MarketRow, b: MarketRow) -> bool:
 
     Se comparan los precios publicados: el de contado puede no haberse leído en uno.
     """
-    if not a.km or (a.year, a.km) != (b.year, b.km) or _conflict(a.fuel, b.fuel):
+    if a.year != b.year or _conflict(a.fuel, b.fuel):
+        return False
+    if _used_km(a) is None and _used_km(b) is None:
+        # Unidades iguales a estrenar: para el mercado son una sola oferta.
+        return bool(a.version) and (a.country, a.listed_price, a.version, a.power_kw) == (
+            b.country,
+            b.listed_price,
+            b.version,
+            b.power_kw,
+        )
+    if a.km != b.km:
         return False
     if a.country != b.country:
         # Un vendedor que publica en varios países pone el mismo precio en todos. Con
@@ -197,8 +220,7 @@ def find_duplicates(rows: list[MarketRow]) -> dict[int, int]:
     precio, el que ya tiene leído el de contado y luego el de España, sin importación."""
     groups: dict[tuple, list[MarketRow]] = defaultdict(list)
     for row in rows:
-        if row.km:
-            groups[row.brand, row.model, row.year, row.km].append(row)
+        groups[row.brand, row.model, row.year, _used_km(row)].append(row)
     duplicates: dict[int, int] = {}
     for group in groups.values():
         shown: list[MarketRow] = []
@@ -252,6 +274,37 @@ def _similarity(row: MarketRow, other: MarketRow) -> float:
     return weight
 
 
+class _VersionWeights:
+    """Parecido entre versiones según las palabras que comparten.
+
+    Las raras dicen más que las comunes: en un Audi Q5, "e-hybrid" separa generaciones
+    y "quattro" no. No hay listas de acabados: sale de los propios anuncios.
+    """
+
+    def __init__(self, pool: list[MarketRow]) -> None:
+        self._words = {row.listing_id: _version_words(row) for row in pool}
+        self._counts = Counter(word for words in self._words.values() for word in words)
+        self._size = len(pool)
+
+    def _rarity(self, words: frozenset[str]) -> float:
+        return sum(math.log((self._size + 1) / (self._counts[word] + 0.5)) for word in words)
+
+    def __call__(self, row: MarketRow, others: list[MarketRow]) -> list[float]:
+        mine = self._words.get(row.listing_id) or _version_words(row)
+        weights = []
+        for other in others:
+            theirs = self._words[other.listing_id]
+            total = self._rarity(mine | theirs)
+            shared = self._rarity(mine & theirs) / total if total > 0 else 0.0
+            weights.append(math.exp(_VERSION_WEIGHT * shared))
+        return weights
+
+
+def _version_words(row: MarketRow) -> frozenset[str]:
+    words = re.findall(r"[^\W_]+", (row.version or "").lower())
+    return frozenset(word for word in words if len(word) > 1 or word.isdigit())
+
+
 class MarketModels:
     """Los modelos locales y el europeo, construidos sobre los mismos anuncios."""
 
@@ -268,6 +321,7 @@ class MarketModels:
             limit = median(row.price for row in pool) * _MAX_PRICE_RATIO
             self._pool[key] = [row for row in pool if row.price <= limit]
 
+        self._version_weights = {key: _VersionWeights(pool) for key, pool in self._pool.items()}
         self._photo_reference = {
             key: median(notes)
             for key, pool in self._pool.items()
@@ -295,12 +349,15 @@ class MarketModels:
         strict, comps = (wide is close, wide) if use_wide else (True, close)
         if len(comps) >= MIN_COMPARABLES:
             by_country = Counter(other.country for other in comps)
+            version_weights = self._version_weights[row.brand, row.model](row, comps)
             prices = [
                 (
                     _adjusted_price(row, other),
-                    _similarity(row, other) / (by_country[other.country] if per_country else 1),
+                    _similarity(row, other)
+                    * version_weight
+                    / (by_country[other.country] if per_country else 1),
                 )
-                for other in comps
+                for other, version_weight in zip(comps, version_weights, strict=True)
             ]
             high = strict and len(comps) >= _HIGH_CONFIDENCE_COMPARABLES
             return Valuation(
@@ -446,6 +503,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             ListingSnapshot.price,
             ListingSnapshot.mileage,
             ListingSnapshot.title.op("~*")(_AUCTION_PATTERN).label("auction"),
+            func.coalesce(raw["variant"].astext, ListingSnapshot.title).label("version"),
             *(raw[name].astext.label(name) for name in (*_OWN_FIELDS, "weight_kg", "financed_price")),
         )
         .distinct(ListingSnapshot.listing_id)
@@ -473,6 +531,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             latest.c.auction,
             latest.c.weight_kg,
             latest.c.financed_price,
+            latest.c.version,
             Vehicle.brand,
             Vehicle.model,
             # Los datos del propio anuncio mandan: el vehículo emparejado puede
@@ -518,6 +577,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                 recent=r.last_seen_at is None or r.last_seen_at >= oldest,
                 photo_value=_photo_value(r.photo_signals),
                 financed_price=float(r.financed_price) if r.financed_price else None,
+                version=r.version,
             )
         )
     return rows
