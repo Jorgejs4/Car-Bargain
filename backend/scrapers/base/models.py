@@ -31,6 +31,8 @@ class NormalizedListing(BaseModel):
 
     price: float
     currency: str = "EUR"
+    # Precio publicado cuando exige financiar; `price` es entonces el de contado.
+    financed_price: float | None = None
 
     seller_type: str | None = None
 

@@ -106,6 +106,9 @@ decir `"online": true`. El worker anota ahí su última actividad (como mucho ca
 minutos) y el resultado de la última búsqueda de cada portal; tras más de 6,5 horas
 sin trabajar sale `"online": false`.
 
+Por turno se leen hasta 1.500 fichas (`DETAILS_PER_RUN`), a una por segundo. Una ficha que
+el portal da por borrada (404 o 410) deja el anuncio en `STALE` al momento.
+
 Un anuncio que no se vuelve a ver en 7 días (`STATUS_UNSEEN_STALE_DAYS`) pasa a
 `STALE` y deja de ofrecerse. No se marca `REMOVED`, porque las búsquedas por
 modelo no recorren todo el portal.

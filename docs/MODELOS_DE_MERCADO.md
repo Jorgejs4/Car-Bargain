@@ -54,6 +54,20 @@ aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
 - `Listing.roi` es el margen neto entre lo invertido (compra más importación).
 - No incluye el coste de tener el dinero parado mientras el coche se vende.
 
+## Precio al contado
+
+Muchos concesionarios españoles publican en AutoScout24 el precio que exige financiar y
+escriben el de contado en el texto: en diciembre de 2026 eran 980 de 1.308 anuncios, con
+2.000 € de diferencia mediana. Todo se calcula con el de contado
+(`app/services/cash_price.py`); el publicado queda en `financed_price` y la web enseña ambos.
+
+- Descubrir el de contado no es un cambio de precio: no crea evento y corrige el precio inicial.
+- Si cambia el publicado, se conserva el de contado conocido y se vuelve a leer la ficha.
+- Los anuncios repetidos se reconocen por el precio publicado, porque el de contado puede
+  no haberse leído aún en todos.
+- Hasta leer la ficha no se sabe si el precio es financiado: ese coche no sale como
+  oportunidad, pero sí cuenta como comparable.
+
 ## Anuncios repetidos
 
 Flexicar, Autohero, OcasionPlus y otras cadenas anuncian cada coche en todas sus

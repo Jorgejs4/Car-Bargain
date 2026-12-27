@@ -621,7 +621,7 @@ def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
         listing = db.get(Listing, listing_id)
         listing.url, listing.vehicle_id = "https://example.test/1", vehicle.id
         db.commit()
-        assert tasks.pending_text_ids(db, 10) == [listing_id]
+        assert tasks.pending_text_ids(db, 10) == ([], [listing_id])
 
     monkeypatch.setattr(
         tasks,
@@ -642,7 +642,7 @@ def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
         assert float(listing.vehicle.co2_g_km) == 139.0
         assert db.scalar(co2_of_the_ad) == "139.0"
         # Ya leído con esta versión: no se vuelve a pedir.
-        assert tasks.pending_text_ids(db, 10) == []
+        assert tasks.pending_text_ids(db, 10) == ([], [])
 
 
 def test_enrich_keeps_the_ad_pending_when_the_site_blocks(monkeypatch) -> None:
@@ -669,7 +669,7 @@ def test_enrich_keeps_the_ad_pending_when_the_site_blocks(monkeypatch) -> None:
     assert tasks.enrich_listing_text(listing_id)["status"] == "blocked"
     assert len(asked) == 1
     with Session(engine) as db:
-        assert tasks.pending_text_ids(db, 10) == [listing_id]
+        assert tasks.pending_text_ids(db, 10) == ([], [listing_id])
 
 
 def test_photo_sample_covers_the_whole_gallery() -> None:

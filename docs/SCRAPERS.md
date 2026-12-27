@@ -182,7 +182,8 @@ por página, sin CO₂, transmisión ni descripción: eso se busca en la ficha.
   `bmw/serie_3` y `volkswagen/passat`; el resto está sin confirmar.
 - `robots.txt` prohíbe pasar de la página 6: es el tope del código.
 - Bloquea tras unas 5 páginas a 5 s (responde 200 con una página de disculpa). No se
-  esquiva: 20 s entre páginas, 4 páginas de un modelo por turno, 5 fichas por turno, y al
+  esquiva: 20 s entre páginas, 4 páginas de un modelo por turno, 40 fichas por turno a
+  una por minuto (ritmo por confirmar en el servidor desde el 27-12-2026), y al
   primer bloqueo se para y se guarda lo leído. Las fichas esperan entonces 5 horas.
 - El portal agrupa versiones en familias («Serie 3», «Clase C»). `commercial_model()` saca el
   modelo comercial del título («320», «C 220») para compararlo con AutoScout24. Si el título

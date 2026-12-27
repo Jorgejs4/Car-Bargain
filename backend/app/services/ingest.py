@@ -33,6 +33,12 @@ from app.models import (
     ListingStatus,
     VehicleMatch,
 )
+from app.services.cash_price import (
+    financed_price,
+    listed_price,
+    newly_found_surcharge,
+    with_cash_price,
+)
 from app.services.vehicle_matching import MatchResult, VehicleCandidates, match_vehicle
 
 logger = logging.getLogger(__name__)
@@ -210,9 +216,28 @@ def _snapshot_needed(prev: ListingSnapshot | None, nl: NormalizedListing) -> boo
         or prev.description != nl.description
         or prev.seller_comment != nl.seller_comment
         or _image_urls_changed(prev, nl)
+        or financed_price(prev.raw_data) != nl.financed_price
         # Dato que antes no se reconocía y el modelo de precios necesita.
         or bool(nl.fuel and not (prev.raw_data or {}).get("fuel"))
     )
+
+
+def _detail_outdated(
+    listing: Listing,
+    prev: ListingSnapshot,
+    nl: NormalizedListing,
+    prev_status: ListingStatus | None,
+) -> bool:
+    """¿Hay que volver a leer la ficha? El precio al contado solo se sabe por ella."""
+    signals = listing.text_signals or {}
+    if not signals.get("detail_fetched"):
+        return False
+    if prev_status != ListingStatus.ACTIVE and str(
+        signals.get("detail_fetch_status")
+    ).startswith("http_"):
+        return True  # se dio por retirado y ha vuelto
+    known = financed_price(prev.raw_data)
+    return known is not None and known != listed_price(nl.price, {"financed_price": nl.financed_price})
 
 
 def _image_urls_changed(prev_snapshot: ListingSnapshot | None, nl: NormalizedListing) -> bool:
@@ -246,11 +271,14 @@ def _emit_events(
     elif created and not nl.is_historical:
         events.append((ListingEventType.LISTED, None, {"price": str(nl.price)}))
     elif prev_snapshot is not None:
-        if prev_snapshot.price != nl.price:
+        prev_price = prev_snapshot.price
+        if prev_price is not None:
+            prev_price += newly_found_surcharge(prev_snapshot.raw_data, nl.price, nl.financed_price)
+        if prev_price != _price(nl):
             events.append(
                 (
                     ListingEventType.PRICE_CHANGED,
-                    {"price": str(prev_snapshot.price)},
+                    {"price": str(prev_price)},
                     {"price": str(nl.price)},
                 )
             )
@@ -326,6 +354,7 @@ def _ingest_batch(
     """
     totals = IngestResult()
     known = _load_known(session, batch)
+    batch = [with_cash_price(nl) for nl in batch]
 
     matches = [_match(session, nl, candidates) for nl in batch]
     session.flush()
@@ -340,7 +369,14 @@ def _ingest_batch(
     for nl, match, (listing, created, prev_status) in zip(batch, matches, upserts, strict=True):
         _record_match(session, listing, match, nl, known)
         prev_snapshot = known.snapshots.get(listing.id)
-        nl = _keep_seller_text(nl, prev_snapshot)
+        nl = with_cash_price(_keep_seller_text(nl, prev_snapshot))
+        if prev_snapshot is not None:
+            if listing.initial_price is not None:
+                listing.initial_price += newly_found_surcharge(
+                    prev_snapshot.raw_data, nl.price, nl.financed_price
+                )
+            if _detail_outdated(listing, prev_snapshot, nl, prev_status):
+                listing.text_signals = {**listing.text_signals, "detail_outdated": True}
         if _snapshot_needed(prev_snapshot, nl):
             snapshot = _append_snapshot(session, listing, nl, known)
             totals.snapshots_appended += 1

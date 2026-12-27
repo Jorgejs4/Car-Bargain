@@ -17,6 +17,7 @@ from app.engines.valuation import (
     MarketModels,
     MarketRow,
     analyze,
+    find_duplicates,
     score_all,
 )
 from app.models import Listing
@@ -536,3 +537,20 @@ def test_different_cars_abroad_are_not_mixed(db_session, price, mileage, extra) 
 def test_round_or_tiny_mileage_abroad_proves_nothing(db_session, mileage) -> None:
     ads = _offers(db_session, [(country, 15_000, mileage, None) for country in ("DE", "BE")])
     assert [ad.duplicate_of_id for ad in ads] == [None, None]
+
+
+def test_same_car_with_the_cash_price_read_in_only_one_ad() -> None:
+    unread = _row(1, "ES", 20000, km=51234)
+    read = _row(2, "ES", 23000, km=51234, financed_price=20000)
+
+    # Cuenta una vez, con el precio al contado.
+    assert find_duplicates([unread, read]) == {1: 2}
+
+
+def test_filler_prices_are_not_comparables() -> None:
+    market = _market("ES", 15000, 1, 8)
+    filler = _row(99, "ES", 999999)
+    models = MarketModels([*market, filler])
+
+    assert models.local(market[0])["ES"].comparables == 7
+    assert "suspicious_price" in analyze(filler, models)["warnings"]

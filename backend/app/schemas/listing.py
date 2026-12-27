@@ -66,6 +66,8 @@ class ListingListItem(BaseModel):
 
     title: str | None
     price: float | None
+    # Precio publicado que exige financiar; `price` es el de contado.
+    financed_price: float | None
     currency: str | None
     mileage: int | None
     image_urls: list[str] = []

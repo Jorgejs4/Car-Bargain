@@ -19,6 +19,7 @@ from app.schemas.listing_event import ListingEventRead
 from app.schemas.listing_snapshot import ListingSnapshotRead
 from app.schemas.photo_analysis import PhotoAnalysisRead
 from app.schemas.vehicle import VehicleRead
+from app.services.cash_price import cash_history
 
 PAGE_SIZE_DEFAULT = 20
 PAGE_SIZE_MAX = 100
@@ -238,6 +239,7 @@ def _item(
     title,
     condition_signals,
     image_urls,
+    financed_price,
     own: dict,
 ) -> dict:
     """Monta una fila de lista a partir del listing, su vehículo y su último snapshot."""
@@ -273,6 +275,7 @@ def _item(
         **{name: own[name] for name in _OWN_FIELDS if name != "co2_g_km"},
         "title": title,
         "price": price,
+        "financed_price": financed_price,
         "currency": currency,
         "mileage": mileage,
         "image_urls": [str(url) for url in image_urls or [] if url],
@@ -329,6 +332,7 @@ def list_listings(
             latest.c.title,
             latest.c.condition_signals,
             latest.c.raw_data["image_urls"].label("image_urls"),
+            latest.c.raw_data["financed_price"].label("financed_price"),
             *(own_field(latest.c.raw_data, name).label(name) for name in _OWN_FIELDS),
         )
         .outerjoin(latest, latest.c.listing_id == Listing.id)
@@ -364,6 +368,7 @@ def list_listings(
             title=row.title,
             condition_signals=row.condition_signals,
             image_urls=row.image_urls,
+            financed_price=row.financed_price,
             own=row._mapping,
         )
         for row in rows
@@ -401,6 +406,7 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
         title=latest.title if latest else None,
         condition_signals=latest.condition_signals if latest else None,
         image_urls=raw_data.get("image_urls"),
+        financed_price=raw_data.get("financed_price"),
         own=own,
     )
     data["vehicle"] = (
@@ -409,9 +415,11 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
     data["current_snapshot"] = (
         ListingSnapshotRead.model_validate(latest).model_dump() if latest else None
     )
+    snapshots = sorted(listing.snapshots, key=lambda s: (s.scraped_at, s.id))
     data["snapshots"] = [
         ListingSnapshotRead.model_validate(s).model_dump()
-        for s in sorted(listing.snapshots, key=lambda s: s.scraped_at)
+        | {"price": float(price) if price is not None else None}
+        for s, price in zip(snapshots, cash_history(snapshots), strict=True)
     ]
     data["events"] = [
         ListingEventRead.model_validate(e).model_dump()
@@ -508,11 +516,11 @@ def vehicle_history(session: Session, vehicle_id: int) -> list[dict] | None:
                 "snapshots": [
                     {
                         "scraped_at": s.scraped_at,
-                        "price": s.price,
+                        "price": price,
                         "currency": s.currency,
                         "mileage": s.mileage,
                     }
-                    for s in snapshots
+                    for s, price in zip(snapshots, cash_history(snapshots), strict=True)
                 ],
             }
         )

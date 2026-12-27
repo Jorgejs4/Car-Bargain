@@ -114,6 +114,9 @@ function Summary({ listing }: { listing: ListingDetail }) {
 
       <div className="space-y-3">
         <p className="font-display text-5xl leading-none font-semibold">{fmtMoney(price, listing.currency)}</p>
+        {listing.financed_price != null && (
+          <p className="text-sm text-muted">Al contado. El anuncio muestra {fmtMoney(listing.financed_price, listing.currency)}, que es el precio si lo financias.</p>
+        )}
         {listing.price_drop != null && (
           <p><Tag tone="good">Ha bajado {fmtMoney(listing.price_drop, listing.currency)} desde {fmtMoney(listing.initial_price, listing.currency)}</Tag></p>
         )}
@@ -155,7 +158,7 @@ function Margin({ value }: { value: number }) {
 
 const MARKET_WARNINGS: Record<MarketWarning, string> = {
   suspicious_price:
-    "El precio es muy inferior al de mercado. Suele deberse a un dato erróneo o a un problema no contado: compruébalo antes de tratarlo como oportunidad.",
+    "El precio se aleja mucho del de mercado. Suele deberse a un dato erróneo o a un problema no contado: compruébalo antes de tratarlo como oportunidad.",
   auction: "Es una subasta: el precio es la puja actual, no lo que costará el coche.",
   new_vehicle_vat:
     "Con 6.000 km o menos puede contar como vehículo nuevo y pagar el IVA en destino. Los costes no lo incluyen.",

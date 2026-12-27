@@ -86,6 +86,8 @@ _MIN_REAL_PRICE = 800.0
 # Un precio muy inferior al de mercado suele esconder un dato falso o un
 # problema no contado: se muestra para revisar, no como oportunidad.
 _SUSPICIOUS_RATIO = 0.45
+# Y uno muchas veces mayor que el del modelo es de relleno ("999.999 €"): no es comparable.
+_MAX_PRICE_RATIO = 10
 # Con menos km un coche cuenta como nuevo a efectos de IVA intracomunitario y
 # el impuesto se paga en destino: el margen calculado aquí no sería válido.
 _NEW_VEHICLE_MAX_KM = 6000
@@ -114,6 +116,11 @@ class MarketRow:
     active: bool = True
     recent: bool = True  # visto hace poco: su precio todavía dice algo del mercado
     photo_value: float | None = None  # nota de las fotos, en logaritmo del precio
+    financed_price: float | None = None  # el publicado, si `price` es el de contado
+
+    @property
+    def listed_price(self) -> float:
+        return self.financed_price or self.price
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,22 +164,37 @@ _MIN_CROSS_COUNTRY_KM = 1000
 
 
 def _same_car(a: MarketRow, b: MarketRow) -> bool:
-    """¿Son dos anuncios del mismo coche físico? (misma marca y modelo)"""
+    """¿Son dos anuncios del mismo coche físico? (misma marca y modelo)
+
+    Se comparan los precios publicados: el de contado puede no haberse leído en uno.
+    """
     if not a.km or (a.year, a.km) != (b.year, b.km) or _conflict(a.fuel, b.fuel):
         return False
     if a.country != b.country:
         # Un vendedor que publica en varios países pone el mismo precio en todos. Con
         # pocos kilómetros coinciden coches distintos de un mismo lote.
         same_power = not (a.power_kw and b.power_kw) or abs(a.power_kw - b.power_kw) <= 1
-        return a.price == b.price and same_power and a.km >= _MIN_CROSS_COUNTRY_KM and a.km % 1000 != 0
+        return a.listed_price == b.listed_price and same_power and a.km >= _MIN_CROSS_COUNTRY_KM and a.km % 1000 != 0
     if a.km % 1000 == 0:  # kilómetros redondos: coinciden por casualidad
-        return a.price == b.price
-    return abs(a.price - b.price) <= _SAME_CAR_PRICE_GAP * max(a.price, b.price)
+        return a.listed_price == b.listed_price
+    return abs(a.listed_price - b.listed_price) <= _SAME_CAR_PRICE_GAP * max(
+        a.listed_price, b.listed_price
+    )
+
+
+def _shown_first(row: MarketRow) -> tuple:
+    return (
+        not row.active,
+        row.listed_price,
+        row.financed_price is None,
+        row.country != "ES",
+        row.listing_id,
+    )
 
 
 def find_duplicates(rows: list[MarketRow]) -> dict[int, int]:
     """Anuncio repetido -> el que representa al coche: activo, más barato y, a igual
-    precio, el de España, que no paga importación."""
+    precio, el que ya tiene leído el de contado y luego el de España, sin importación."""
     groups: dict[tuple, list[MarketRow]] = defaultdict(list)
     for row in rows:
         if row.km:
@@ -180,7 +202,7 @@ def find_duplicates(rows: list[MarketRow]) -> dict[int, int]:
     duplicates: dict[int, int] = {}
     for group in groups.values():
         shown: list[MarketRow] = []
-        for row in sorted(group, key=lambda r: (not r.active, r.price, r.country != "ES", r.listing_id)):
+        for row in sorted(group, key=_shown_first):
             same = next((other for other in shown if _same_car(row, other)), None)
             if same is None:
                 shown.append(row)
@@ -241,6 +263,10 @@ class MarketModels:
                 continue
             if row.listing_id not in self.duplicates:
                 self._pool[row.brand, row.model].append(row)
+
+        for key, pool in self._pool.items():
+            limit = median(row.price for row in pool) * _MAX_PRICE_RATIO
+            self._pool[key] = [row for row in pool if row.price <= limit]
 
         self._photo_reference = {
             key: median(notes)
@@ -351,7 +377,8 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
 
     reference = own or next(iter(markets.values()), None)
     if row.price < _MIN_REAL_PRICE or (
-        reference is not None and row.price < reference.value * _SUSPICIOUS_RATIO
+        reference is not None
+        and not _SUSPICIOUS_RATIO <= row.price / reference.value <= _MAX_PRICE_RATIO
     ):
         analysis["warnings"].append("suspicious_price")
     if row.auction:
@@ -419,7 +446,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             ListingSnapshot.price,
             ListingSnapshot.mileage,
             ListingSnapshot.title.op("~*")(_AUCTION_PATTERN).label("auction"),
-            *(raw[name].astext.label(name) for name in (*_OWN_FIELDS, "weight_kg")),
+            *(raw[name].astext.label(name) for name in (*_OWN_FIELDS, "weight_kg", "financed_price")),
         )
         .distinct(ListingSnapshot.listing_id)
         .order_by(
@@ -445,6 +472,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             latest.c.mileage,
             latest.c.auction,
             latest.c.weight_kg,
+            latest.c.financed_price,
             Vehicle.brand,
             Vehicle.model,
             # Los datos del propio anuncio mandan: el vehículo emparejado puede
@@ -489,6 +517,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                 active=r.status == ListingStatus.ACTIVE,
                 recent=r.last_seen_at is None or r.last_seen_at >= oldest,
                 photo_value=_photo_value(r.photo_signals),
+                financed_price=float(r.financed_price) if r.financed_price else None,
             )
         )
     return rows
