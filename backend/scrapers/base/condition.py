@@ -10,7 +10,7 @@ import re
 from collections.abc import Sequence
 
 # Se guarda en cada análisis; subirla hace que los anuncios se reanalicen.
-ANALYZER_VERSION = "lexicon-v3"
+ANALYZER_VERSION = "lexicon-v4"
 
 SIGNAL_KEYS = (
     "accident_free",

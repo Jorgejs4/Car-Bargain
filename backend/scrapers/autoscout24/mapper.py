@@ -17,7 +17,7 @@ Valores desconocidos o ausentes → `None` (nunca se inventan señales).
 import re
 from datetime import datetime, timezone
 
-from scrapers.base.detail import extract_record_description
+from scrapers.base.detail import extract_record_description, seller_type, unescape
 from scrapers.base.interfaces import BaseMapper
 from scrapers.base.models import NormalizedListing
 
@@ -57,13 +57,6 @@ _TRANSMISSION_MAP = {
     "semi-automatico": "semi-automatic",
     "doble embrague": "dual-clutch",
     "cvt": "cvt",
-}
-
-_SELLER_MAP = {
-    "dealer": "dealer",
-    "profesional": "dealer",
-    "private": "private",
-    "particular": "private",
 }
 
 _BASE_HOST = "https://www.autoscout24.es"
@@ -160,7 +153,6 @@ class AutoScout24Mapper(BaseMapper):
         vehicle_details = record.get("vehicleDetails") or []
 
         seller = record.get("seller") or {}
-        seller_type = _lookup(seller.get("type"), _SELLER_MAP)
 
         variant = (
             vehicle.get("modelVersionInput")
@@ -168,6 +160,7 @@ class AutoScout24Mapper(BaseMapper):
             or vehicle.get("variant")
             or None
         )
+        variant = unescape(variant) if variant else None
         title = " ".join(part for part in (brand, model, variant) if part)
 
         image_urls = []
@@ -196,7 +189,7 @@ class AutoScout24Mapper(BaseMapper):
             co2_g_km=None,
             price=amount,
             currency="EUR",
-            seller_type=seller_type,
+            seller_type=seller_type(seller.get("type")),
             country=country,
             city=location.get("city") or None,
             title=title,

@@ -89,8 +89,11 @@ class Settings(BaseSettings):
         "volkswagen/polo",
     ]
     coches_net_pages: int = 4
-    # Fichas de coches.net que se leen por turno, por el mismo motivo.
-    coches_net_details_per_run: int = 5
+    # Fichas de coches.net por turno y segundos entre una y otra, por el mismo motivo.
+    coches_net_details_per_run: int = 40
+    coches_net_detail_seconds: int = 60
+    # Fichas por turno entre todos los portales: a una por segundo, acaban antes de valorar.
+    details_per_run: int = 1500
 
     # Margen neto mínimo (€) para llamar oportunidad a un coche: por debajo no compensa
     # el trabajo ni el riesgo de equivocarse en el precio.

@@ -28,7 +28,10 @@ export interface ListingListItem {
   transmission: string | null;
   power_kw: number | null;
   title: string | null;
+  /** Al contado. */
   price: number | null;
+  /** Precio publicado cuando exige financiar; null si es el de contado. */
+  financed_price: number | null;
   currency: string | null;
   mileage: number | null;
   image_urls: string[];

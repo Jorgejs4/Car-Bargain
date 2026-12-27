@@ -190,12 +190,29 @@ def _walk_seller_comment(value: Any) -> str | None:
     return max(candidates, key=len, default=None)
 
 
-def _html_to_text(value: Any) -> str | None:
-    """Descripción en HTML → texto, conservando los saltos de línea."""
+def unescape(value: str) -> str:
+    """Quita las entidades HTML; algunos vendedores las envían codificadas dos veces."""
+    return html_lib.unescape(html_lib.unescape(value))
+
+
+def seller_type(value: str | None) -> str | None:
+    """Tipo de vendedor según el portal ("Dealer", "PrivateSeller", "Particular"...)."""
+    value = (value or "").lower()
+    if value.startswith(("private", "particular")):
+        return "private"
+    return "dealer" if value.startswith(("dealer", "profesional")) else None
+
+
+def html_to_text(value: Any) -> str | None:
+    """Descripción en HTML → texto, conservando los saltos de línea.
+
+    Repetirlo sobre un texto ya limpio no lo cambia.
+    """
     if not isinstance(value, str):
         return None
-    text = re.sub(r"<\s*(?:br|hr|/p|/li|/div)\b[^>]*>", "\n", value, flags=re.IGNORECASE)
-    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", text))
+    text = re.sub(r"<\s*(?:br|hr|/p|/li|/div)\b[^>]*>", "\n", unescape(value), flags=re.IGNORECASE)
+    # Solo etiquetas: un «<» suelto es del vendedor ("< 100.000 km").
+    text = re.sub(r"</?[a-z][^<>]*>", " ", text, flags=re.IGNORECASE).replace("\r", "\n")
     lines = (re.sub(r"[^\S\n]+", " ", line).strip() for line in text.split("\n"))
     return "\n".join(line for line in lines if line)[:20000] or None
 
@@ -220,7 +237,8 @@ def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
     )
     weight = re.sub(r"\D", "", _dig(vehicle, "rawData", "emptyWeight", "formatted") or "")  # "1.955 kg"
     return {
-        "description": _html_to_text(details.get("description")),
+        "description": html_to_text(details.get("description")),
+        "seller_type": seller_type(_dig(details, "seller", "type")),
         "declared": {
             "currently_damaged": _dig(damage, "isCurrentlyDamaged"),
             "roadworthy": _dig(damage, "isRoadworthy"),
@@ -242,7 +260,7 @@ def _coches_net_detail(raw_html: str) -> dict[str, Any] | None:
         return None
     return {
         "title": _clean(ad.get("title")),
-        "description": seller_text(_html_to_text(ad.get("description"))),
+        "description": seller_text(html_to_text(ad.get("description"))),
         "seller_comment": None,
         "declared": {},
         "co2_g_km": None,

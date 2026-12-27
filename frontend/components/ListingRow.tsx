@@ -69,6 +69,7 @@ export function ListingRow({ listing }: { listing: ListingListItem }) {
 
       <div className="px-1 pb-1 sm:px-0 xl:border-l xl:border-line xl:py-1 xl:pr-2 xl:pl-5">
         <p className="font-display text-3xl leading-none font-semibold">{fmtMoney(listing.price, listing.currency)}</p>
+        {listing.financed_price != null && <p className="mt-1 text-sm text-muted">Al contado. Anunciado a {fmtMoney(listing.financed_price, listing.currency)} si lo financias.</p>}
         {listing.price_drop != null && <p className="mt-2"><Tag tone="good">Ha bajado {fmtMoney(listing.price_drop, listing.currency)}</Tag></p>}
         {!listing.is_historical && <div className="mt-3"><ResaleMargin listing={listing} /></div>}
       </div>

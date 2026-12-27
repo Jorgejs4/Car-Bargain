@@ -35,6 +35,7 @@ from app.models import (
 )
 from app.schemas.photo_analysis import PhotoAnalysisResult
 from app.services.alerts import EvalResult, evaluate_alerts
+from app.services.cash_price import cash_price, listed_price, newly_found_surcharge
 from app.services.detail_text import DetailBlockedError, fetch_listing_detail
 from app.services.email_sender import alert_mailbox, send_deal_email
 from app.services.ingest import ingest_listings
@@ -61,7 +62,7 @@ from scrapers.base.condition import (
     extract_condition_signals,
     languages_for_country,
 )
-from scrapers.base.detail import seller_text
+from scrapers.base.detail import html_to_text, seller_text
 from scrapers.base.interfaces import BaseScraper
 from scrapers.base.models import NormalizedListing
 from scrapers.coches_net.scraper import CochesNetScraper
@@ -324,6 +325,8 @@ def _run_scrape(
 # Portales que han bloqueado una ficha: insistir solo alarga el bloqueo.
 _blocked_until: dict[str, float] = {}
 _BLOCK_PAUSE_SECONDS = 5 * 3600
+_PENDING_EXPIRES = 5 * 3600 + 1800  # antes del turno siguiente, para no repetir
+_DETAIL_BATCH = 50
 
 
 # Las tareas de un solo anuncio son miles al día y nadie lee su resultado: guardarlo
@@ -337,6 +340,44 @@ _BLOCK_PAUSE_SECONDS = 5 * 3600
 )
 def enrich_listing_text(listing_id: int) -> dict:
     """Obtiene descripción de detalle y analiza título + descripción."""
+    return _read_detail(listing_id)
+
+
+@celery_app.task(name="text.enrich_batch", ignore_result=True)
+def enrich_listing_batch(listing_ids: list[int]) -> dict:
+    """Lee varias fichas en una sola tarea: cada mensaje gasta comandos de Upstash."""
+    failed = 0
+    for listing_id in listing_ids:
+        try:
+            if _read_detail(listing_id)["status"] == "blocked":
+                break  # las demás quedan pendientes para el turno siguiente
+        except Exception:
+            # Sigue pendiente; un anuncio raro no deja sin leer a los demás.
+            failed += 1
+            logger.warning("No se pudo leer la ficha de %s", listing_id, exc_info=True)
+    return {"listings": len(listing_ids), "failed": failed}
+
+
+def _mark_gone(db: Session, listing: Listing) -> None:
+    """El portal dice que el anuncio ya no existe: se deja de ofrecer.
+
+    Pasa a STALE y no a REMOVED, que se reserva para ausencias repetidas.
+    """
+    if listing.status != ListingStatus.ACTIVE:
+        return
+    listing.status = ListingStatus.STALE
+    db.add(
+        ListingEvent(
+            listing_id=listing.id,
+            event_type=ListingEventType.STATUS_CHANGED,
+            event_timestamp=datetime.now(timezone.utc),
+            old_value={"status": ListingStatus.ACTIVE.value},
+            new_value={"status": ListingStatus.STALE.value},
+        )
+    )
+
+
+def _read_detail(listing_id: int) -> dict:
     db = SessionLocal()
     try:
         listing = db.get(Listing, listing_id)
@@ -360,11 +401,13 @@ def enrich_listing_text(listing_id: int) -> dict:
             if exc.response.status_code not in (404, 410):
                 raise
             detail = {}
+            _mark_gone(db, listing)
             fetch_status = f"http_{exc.response.status_code}"
 
         # Se guarda el texto original del vendedor: el análisis lee cada idioma
         # directamente y así no depende de un traductor externo con cuota.
-        description = detail.get("description") or seller_text(latest.description)
+        old_text = html_to_text(seller_text(latest.description))
+        description = detail.get("description") or old_text
         seller_comment = detail.get("seller_comment") or seller_text(latest.seller_comment)
         if fetch_status == "ok" and not description:
             fetch_status = "not_found"
@@ -389,7 +432,17 @@ def enrich_listing_text(listing_id: int) -> dict:
 
         if listing.published_at is None and detail.get("published_at"):
             listing.published_at = datetime.fromisoformat(detail["published_at"])
+        if listing.seller_type is None:
+            listing.seller_type = detail.get("seller_type")
+
         known = latest.raw_data or {}
+        listed = listed_price(latest.price, known) if latest.price is not None else None
+        cash = cash_price(description, listed) if listed else None
+        price = latest.price if listed is None else Decimal(str(cash or listed))
+        financed = listed if cash else None
+        surcharge = newly_found_surcharge(known, price, financed) if listed else Decimal(0)
+        if surcharge and listing.initial_price is not None:
+            listing.initial_price += surcharge
         read = {
             name: detail[name]
             for name in ("co2_g_km", "weight_kg", "transmission")
@@ -399,26 +452,44 @@ def enrich_listing_text(listing_id: int) -> dict:
             description != latest.description
             or seller_comment != latest.seller_comment
             or read
+            or price != latest.price
+            or financed != known.get("financed_price")
         ):
             now = datetime.now(timezone.utc)
             db.add(
                 ListingSnapshot(
                     listing_id=listing.id,
                     scraped_at=now,
-                    price=latest.price,
+                    price=price,
                     currency=latest.currency,
                     mileage=latest.mileage,
                     title=latest.title,
                     description=description,
                     seller_comment=seller_comment,
-                    seller_type=latest.seller_type,
+                    seller_type=listing.seller_type,
                     location=latest.location,
                     condition_signals=signals,
-                    raw_data={**known, "detail_enriched": True, **read},
+                    raw_data={
+                        **known,
+                        "detail_enriched": True,
+                        "price": float(price) if price is not None else None,
+                        "financed_price": financed,
+                        **read,
+                    },
                 )
             )
             # Leer la ficha por primera vez no es un cambio hecho por el vendedor.
-            if seller_text(latest.description) and description != latest.description:
+            if latest.price is not None and latest.price + surcharge != price:
+                db.add(
+                    ListingEvent(
+                        listing_id=listing.id,
+                        event_type=ListingEventType.PRICE_CHANGED,
+                        event_timestamp=now,
+                        old_value={"price": str(latest.price + surcharge)},
+                        new_value={"price": str(price)},
+                    )
+                )
+            if old_text and description != old_text:
                 db.add(
                     ListingEvent(
                         listing_id=listing.id,
@@ -442,11 +513,11 @@ def enrich_listing_text(listing_id: int) -> dict:
         db.close()
 
 
-def pending_text_ids(db: Session, limit: int) -> list[int]:
-    """Anuncios vivos sin ficha leída por la versión actual del analizador."""
+def pending_text_ids(db: Session, limit: int) -> tuple[list[int], list[int]]:
+    """Anuncios vivos sin ficha leída por la versión actual: `(coches.net, el resto)`."""
     portion = min(settings.coches_net_details_per_run, limit)
     slow = _pending_text(db, Listing.source == "coches_net", portion)
-    return slow + _pending_text(db, Listing.source != "coches_net", limit - len(slow))
+    return slow, _pending_text(db, Listing.source != "coches_net", limit - len(slow))
 
 
 def _pending_text(db: Session, source_filter, limit: int) -> list[int]:
@@ -461,6 +532,7 @@ def _pending_text(db: Session, source_filter, limit: int) -> list[int]:
                 or_(
                     signals.is_(None),
                     func.coalesce(signals["detail_fetched"].astext, "") != "true",
+                    func.coalesce(signals["detail_outdated"].astext, "") == "true",
                     func.coalesce(signals["analyzer_version"].astext, "") != ANALYZER_VERSION,
                 ),
             )
@@ -479,14 +551,22 @@ def _pending_text(db: Session, source_filter, limit: int) -> list[int]:
 
 
 @celery_app.task(name="text.enrich_pending")
-def enrich_pending_text(limit: int = 300) -> dict:
-    """Encola detalles aún no enriquecidos sin descargar toda la base."""
+def enrich_pending_text(limit: int = settings.details_per_run) -> dict:
+    """Encola las fichas sin leer: coches.net espaciadas y el resto en tandas."""
     db = SessionLocal()
     try:
-        ids = pending_text_ids(db, limit)
-        for listing_id in ids:
-            enrich_listing_text.delay(listing_id)
-        return {"queued": len(ids)}
+        slow, rest = pending_text_ids(db, limit)
+        for i, listing_id in enumerate(slow):
+            enrich_listing_text.apply_async(
+                (listing_id,),
+                countdown=i * settings.coches_net_detail_seconds,
+                expires=_PENDING_EXPIRES,
+            )
+        for i in range(0, len(rest), _DETAIL_BATCH):
+            enrich_listing_batch.apply_async(
+                (rest[i : i + _DETAIL_BATCH],), expires=_PENDING_EXPIRES
+            )
+        return {"queued": len(slow) + len(rest)}
     finally:
         db.close()
 
@@ -701,9 +781,6 @@ def analyze_listing_images(listing_id: int) -> dict:
         raise
     finally:
         db.close()
-
-
-_PENDING_EXPIRES = 5 * 3600 + 1800  # antes del turno siguiente, para no repetir
 
 
 @celery_app.task(name="images.analyze_pending")
