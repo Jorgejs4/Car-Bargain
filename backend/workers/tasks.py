@@ -11,6 +11,7 @@
 
 import logging
 import time
+from collections import defaultdict
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -40,6 +41,7 @@ from app.services.detail_text import DetailBlockedError, fetch_listing_detail
 from app.services.email_sender import alert_mailbox, send_deal_email
 from app.services.ingest import ingest_listings
 from app.services.listing_images import delete_local_images, ensure_local_images
+from app.services.normalization import normalize_identity
 from app.services.photo_analysis import (
     aggregate_photo_signals,
     evaluate_damage_risk,
@@ -198,8 +200,15 @@ def scrape_autoscout24(
 def scrape_autoscout24_spain() -> dict:
     """Busca a fondo en España: sin muchos comparables no se sabe por cuánto vender.
 
+    Lo más nuevo de cada modelo y, aparte, los años con pocos coches.
+
     No encola las fichas: `text.enrich_pending` las va leyendo con su cupo.
     """
+    models = models_for_run(
+        settings.scraper_target_models, size=settings.scraper_spain_models_per_run
+    )
+    with SessionLocal() as db:
+        years = sparse_years(db, models)
     return _run_scrape(
         "autoscout24",
         AutoScout24Scraper(),
@@ -207,13 +216,50 @@ def scrape_autoscout24_spain() -> dict:
         save_raw_response=False,
         enqueue_image_downloads=False,
         unique_cars=True,
-        scraper_kwargs={
-            "country_codes": ["E"],
-            "models": models_for_run(
-                settings.scraper_target_models, size=settings.scraper_spain_models_per_run
-            ),
-        },
+        scraper_kwargs={"country_codes": ["E"], "models": models, "years": years},
     )
+
+
+def sparse_years(db: Session, models: list[str]) -> dict[str, list[int]]:
+    """Años de cada modelo con pocos coches en España, primero los más anunciados fuera.
+
+    Son los que dejan sin precio de venta a los coches que se podrían importar.
+    """
+    counts = db.execute(
+        select(
+            Vehicle.brand,
+            Vehicle.model,
+            Vehicle.year,
+            func.count().filter(Listing.country == "ES", Listing.duplicate_of_id.is_(None)),
+            func.count().filter(Listing.country != "ES"),
+        )
+        .join(Listing, Listing.vehicle_id == Vehicle.id)
+        .where(
+            Listing.status == ListingStatus.ACTIVE,
+            Listing.is_historical.is_(False),
+            Vehicle.year.is_not(None),
+        )
+        .group_by(Vehicle.brand, Vehicle.model, Vehicle.year)
+    ).all()
+    found: dict[tuple, dict[int, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+    for brand, model, year, spain, abroad in counts:
+        total = found[_model_key(brand, model)][year]
+        total[0] += spain
+        total[1] += abroad
+
+    result = {}
+    for target in models:
+        years = found.get(_model_key(*target.split("/", 1)), {})
+        sparse = [y for y, (spain, _) in years.items() if spain < settings.scraper_spain_min_per_year]
+        sparse.sort(key=lambda y: (-years[y][1], -y))
+        result[target] = sparse[: settings.scraper_spain_max_years]
+    return result
+
+
+def _model_key(brand: str, model: str) -> tuple:
+    """La dirección del portal escribe "a-180" y el anuncio, "A 180"."""
+    identity = normalize_identity(brand=brand, model=model.replace("-", " "))
+    return identity["brand"], identity["model"]
 
 
 def _unique_cars(listings: list[NormalizedListing]) -> list[NormalizedListing]:
@@ -784,7 +830,7 @@ def analyze_listing_images(listing_id: int) -> dict:
 
 
 @celery_app.task(name="images.analyze_pending")
-def analyze_pending_listings(limit: int = 2000) -> dict:
+def analyze_pending_listings(limit: int = settings.cv_listings_per_run) -> dict:
     """Encola los anuncios sin la nota de fotos actual: activos primero, luego el histórico.
 
     En 0,2 vCPU salen unos 460 coches por hora; lo que no dé tiempo a mirar caduca

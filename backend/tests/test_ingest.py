@@ -475,3 +475,14 @@ def test_initial_price_and_detail_data_survive_new_searches(db_session) -> None:
     assert (float(listing.initial_price), listing.published_at) == (12_000.0, published)
     last = db_session.scalar(select(ListingSnapshot).order_by(ListingSnapshot.id.desc()).limit(1))
     assert (float(last.price), last.raw_data["weight_kg"], last.raw_data["co2_g_km"]) == (11_000.0, 1300.0, 120.0)
+
+
+def test_photo_order_is_not_a_change_but_a_corrected_fuel_is(db_session) -> None:
+    photos = ["https://x/b.jpg", "https://x/B.jpg", "https://x/ñ.jpg", "https://x/a.jpg"]
+    ingest_listings(db_session, [_make_nl(image_urls=photos, fuel="hybrid")])
+
+    same = ingest_listings(db_session, [_make_nl(image_urls=photos[::-1], fuel="hybrid")])
+    assert (same.snapshots_appended, same.changed_listing_ids) == (0, [])
+
+    corrected = ingest_listings(db_session, [_make_nl(image_urls=photos, fuel="plug-in-hybrid")])
+    assert (corrected.snapshots_appended, corrected.events_emitted) == (1, 0)

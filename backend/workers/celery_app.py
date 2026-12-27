@@ -54,7 +54,7 @@ celery_app.conf.beat_schedule = {
     "scrape-autoscout24": {
         "task": "scrape.autoscout24",
         "schedule": crontab(hour=_HOURS, minute=0),
-        "kwargs": {"max_pages": 1, "save_raw_response": _SAVE_RAW},
+        "kwargs": {"max_pages": settings.scraper_pages, "save_raw_response": _SAVE_RAW},
     },
     "scrape-autoscout24-spain": {
         "task": "scrape.autoscout24_spain",

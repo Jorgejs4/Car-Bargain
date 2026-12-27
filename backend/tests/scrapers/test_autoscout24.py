@@ -223,3 +223,46 @@ def test_deep_search_waits_between_pages_and_stops_at_the_last_one(fixture_state
     assert pages == ["1", "2", "3", "4"]
     assert waits == [5.0, 5.0, 5.0]
     assert len(listings) == 6
+
+
+@pytest.mark.parametrize(
+    ("version", "fuel"),
+    [
+        ("50 TFSI-E BTW-auto", "plug-in-hybrid"),
+        ("xDrive30e M Sport", "plug-in-hybrid"),
+        ("T6 Recharge Plus Dark", "plug-in-hybrid"),
+        ("T8 Twin Engine AWD", "plug-in-hybrid"),
+        ("40 TDI quattro Edition", "hybrid"),
+        ("1.5 eTSI 150 CV DSG", "hybrid"),
+        ("xDrive20d mhev", "hybrid"),
+        ("B4 AWD", "hybrid"),
+        (None, "hybrid"),
+    ],
+)
+def test_plug_in_trade_names(version, fuel) -> None:
+    from scrapers.base.fuel import refine_fuel
+
+    assert refine_fuel("hybrid", version) == fuel
+    assert refine_fuel("diesel", version) == "diesel"
+
+
+def test_sparse_years_are_searched_apart(fixture_state, monkeypatch) -> None:
+    from scrapers.autoscout24 import scraper as module
+
+    monkeypatch.setattr(module.time, "sleep", lambda _: None)
+    seen: list[tuple] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        params = request.url.params
+        seen.append((request.url.path, params["page"], params.get("fregfrom"), params.get("fregto")))
+        return httpx.Response(200, text=_srp_html(fixture_state))
+
+    scraper = AutoScout24Scraper(client=httpx.Client(transport=httpx.MockTransport(handler)))
+    scraper.run(models=["audi/a3", "audi/a4"], years={"audi/a3": [2012]})
+
+    # La búsqueda del año trae menos de una página: no se pide la segunda.
+    assert seen == [
+        ("/lst/audi/a3", "1", None, None),
+        ("/lst/audi/a3", "1", "2012", "2012"),
+        ("/lst/audi/a4", "1", None, None),
+    ]

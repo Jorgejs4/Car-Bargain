@@ -24,7 +24,7 @@ Contenido de este documento:
 |---|---|---|---|---|
 | mobile.de | **403 bloqueado** | `window.__INITIAL_STATE__` (JSON SSR) | Akamai Bot Manager (TLS fingerprinting + challenge JS) | Funciona vía **Wayback** (`wayback.py`); sin tarea programada desde diciembre de 2026: siempre daba 403 |
 | AutoScout24.es | **200 OK** | `__NEXT_DATA__` (JSON SSR) | Akamai, pero responde a GET con headers de navegador | **Funcional en vivo** (`scrapers/autoscout24/`) |
-| coches.net | **200 OK** (bloquea tras unas 5 páginas seguidas) | `window.__staticRouterHydrationData` (JSON SSR escapado en string JS) | Página-challenge JS intercalada ("Ups! Parece que algo no va bien...") | **Funcional en vivo** (`scrapers/coches_net/`); para al primer bloqueo. 4 páginas a 20 s, sin bloqueo desde una IP doméstica; desde el servidor, sin probar |
+| coches.net | **200 OK** (bloquea tras unas 5 páginas seguidas) | `window.__staticRouterHydrationData` (JSON SSR escapado en string JS) | Página-challenge JS intercalada ("Ups! Parece que algo no va bien...") | **Funcional en vivo** (`scrapers/coches_net/`); para al primer bloqueo. 4 páginas a 20 s, sin bloqueo desde una IP doméstica ni desde el servidor |
 
 > **Regla de oro:** nunca se silencian fallos de fetch; un bloqueo (403,
 > página-challenge) se propaga como error. Solo se descartan anuncios
@@ -145,9 +145,13 @@ Nota: el SRP **no expone** año ni potencia de forma directa; se extraen de
   `NL` = Países Bajos, `B` = Bélgica, `A` = Austria y `L` = Luxemburgo.
 - Por modelo y país: `https://www.autoscout24.es/lst/volkswagen/golf?atype=C&cy=D&page=1&sort=age&desc=1&damaged_listing=exclude`.
   Es el modo que usa la tarea: recorre `SCRAPER_TARGET_MODELS`, 5 modelos por
-  turno en los 8 países, para tener comparables suficientes en cada uno.
-- En España se busca además a fondo (`scrape.autoscout24_spain`): 2 modelos por turno y
-  40 páginas de cada uno, con 5 s entre páginas y un solo anuncio por coche.
+  turno en los 8 países y 2 páginas de cada uno, para tener comparables suficientes.
+- En España se busca además a fondo (`scrape.autoscout24_spain`): 3 modelos por turno y
+  40 páginas de cada uno, con 5 s entre páginas y un solo anuncio por coche. Los años con
+  menos de 30 coches se buscan aparte con `fregfrom` y `fregto` (hasta 12 años, 2 páginas).
+- Límites del plan gratuito de Neon (1 GB, 5 GB de tráfico y 100 horas al mes): la ingesta no
+  descarga las direcciones de las fotos ya guardadas, y las fotos se analizan de 600 en 600
+  anuncios por turno (`CV_LISTINGS_PER_RUN`) para que la base pueda dormirse.
 - `__NEXT_DATA__` se lee con un solo `httpx.get` con headers de navegador
   (verificado: 200, 20 anuncios). No hace falta Scrapfly.
 - Paginación: `&page=N`. `numberOfPages` viene en el primer SRP.
@@ -183,7 +187,7 @@ por página, sin CO₂, transmisión ni descripción: eso se busca en la ficha.
 - `robots.txt` prohíbe pasar de la página 6: es el tope del código.
 - Bloquea tras unas 5 páginas a 5 s (responde 200 con una página de disculpa). No se
   esquiva: 20 s entre páginas, 4 páginas de un modelo por turno, 40 fichas por turno a
-  una por minuto (ritmo por confirmar en el servidor desde el 27-12-2026), y al
+  una por minuto (sin bloqueos en el servidor el 27-12-2026), y al
   primer bloqueo se para y se guarda lo leído. Las fichas esperan entonces 5 horas.
 - El portal agrupa versiones en familias («Serie 3», «Clase C»). `commercial_model()` saca el
   modelo comercial del título («320», «C 220») para compararlo con AutoScout24. Si el título
