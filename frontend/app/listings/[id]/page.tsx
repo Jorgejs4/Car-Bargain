@@ -15,6 +15,7 @@ import { StatusBadge } from "@/components/Badge";
 import { ExpandableText } from "@/components/ExpandableText";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { ImageCarousel } from "@/components/ImageCarousel";
+import { ListingPrice } from "@/components/ListingPrice";
 import { Plate } from "@/components/Plate";
 import { PriceChart } from "@/components/PriceChart";
 import { buttonPrimary, DataList, DataRow, linkClass, Notice, Page, Panel, Tag } from "@/components/ui";
@@ -93,7 +94,6 @@ export default async function ListingPage({ params }: Props) {
 }
 
 function Summary({ listing }: { listing: ListingDetail }) {
-  const { price } = listing;
   const version = versionLabel(listing);
   return (
     <section aria-label="Resumen" className="space-y-5 rounded-lg bg-surface p-5 sm:p-6">
@@ -113,10 +113,7 @@ function Summary({ listing }: { listing: ListingDetail }) {
       {listing.status !== "ACTIVE" && listing.archive_reason && <Notice tone="warn">{listing.archive_reason}. Puede que ya no esté a la venta.</Notice>}
 
       <div className="space-y-3">
-        <p className="font-display text-5xl leading-none font-semibold">{fmtMoney(price, listing.currency)}</p>
-        {listing.financed_price != null && (
-          <p className="text-sm text-muted">Al contado. El anuncio muestra {fmtMoney(listing.financed_price, listing.currency)}, que es el precio si lo financias.</p>
-        )}
+        <ListingPrice listing={listing} size="page" />
         {listing.price_drop != null && (
           <p><Tag tone="good">Ha bajado {fmtMoney(listing.price_drop, listing.currency)} desde {fmtMoney(listing.initial_price, listing.currency)}</Tag></p>
         )}
