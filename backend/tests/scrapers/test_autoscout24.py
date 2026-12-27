@@ -266,3 +266,22 @@ def test_sparse_years_are_searched_apart(fixture_state, monkeypatch) -> None:
         ("/lst/audi/a3", "1", "2012", "2012"),
         ("/lst/audi/a4", "1", None, None),
     ]
+
+
+def test_specs_come_from_the_portal_codes(mapper, fixture_state) -> None:
+    record = fixture_state["props"]["pageProps"]["listings"][0]
+    # Sin código de carrocería: "variant_id:,".
+    assert mapper.map(record).specs == {"generation": 2136, "engine": 3705, "trim": 3639, "month": 10}
+    assert mapper.map(_listing_record()).specs == {}
+
+
+def test_brand_new_cars_have_this_year_and_no_mileage(mapper) -> None:
+    record = _listing_record(vehicleDetails=[{"data": "73 kW (99 CV)", "ariaLabel": "Potencia"}])
+    record["vehicle"] = {**record["vehicle"], "mileageInKm": None, "offerType": "N"}
+    new = mapper.map(record)
+    assert (new.year, new.mileage) == (new.scraped_at.year, 0)
+
+    # Usado y sin año: no se inventa.
+    record["vehicle"]["offerType"] = "U"
+    used = mapper.map(record)
+    assert (used.year, used.mileage) == (None, None)

@@ -486,3 +486,18 @@ def test_photo_order_is_not_a_change_but_a_corrected_fuel_is(db_session) -> None
 
     corrected = ingest_listings(db_session, [_make_nl(image_urls=photos, fuel="plug-in-hybrid")])
     assert (corrected.snapshots_appended, corrected.events_emitted) == (1, 0)
+
+
+def test_specs_are_saved_once_known_and_then_kept(db_session) -> None:
+    def seen(hours: int, specs: dict) -> list[dict]:
+        at = datetime.now(timezone.utc) + timedelta(hours=hours)
+        ingest_listings(db_session, [_make_nl(scraped_at=at, specs=specs)])
+        raws = db_session.scalars(select(ListingSnapshot.raw_data).order_by(ListingSnapshot.id))
+        return [raw["specs"] for raw in raws]
+
+    assert seen(0, {}) == [{}]
+    assert seen(6, {"generation": 136}) == [{}, {"generation": 136}]
+    # Ni desaparecen ni cambian en cada turno si dos páginas del portal no coinciden.
+    assert len(seen(12, {})) == 2
+    assert len(seen(18, {"generation": 140})) == 2
+    assert seen(24, {"body": 1})[-1] == {"generation": 136, "body": 1}

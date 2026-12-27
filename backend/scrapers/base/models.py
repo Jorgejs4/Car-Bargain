@@ -28,6 +28,9 @@ class NormalizedListing(BaseModel):
     power_kw: float | None = None
     co2_g_km: float | None = None
     weight_kg: float | None = None  # en orden de marcha; lo usa el impuesto francés
+    # Ficha técnica con los códigos del propio portal: `generation`, `body`, `engine`, `trim`
+    # y `month` (de matriculación). Solo valen para comparar: dos códigos iguales, mismo dato.
+    specs: dict[str, int] = Field(default_factory=dict)
 
     price: float
     currency: str = "EUR"

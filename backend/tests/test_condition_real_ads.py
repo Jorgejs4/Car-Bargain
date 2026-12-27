@@ -95,6 +95,10 @@ def test_autoscout24_detail_returns_seller_comment_not_portal_text() -> None:
                 "description": "<strong>1. Hand</strong><br />Motorschaden &amp; Rost",
                 "vehicle": {
                     "hadAccident": False,
+                    "modelGenerationId": 132,
+                    "modelVariantId": 136,
+                    "trimLineId": None,
+                    "firstRegistrationDateRaw": "2005-08-01T00:00:00",
                     "wltp": {"co2EmissionsCombinedWithFallback": {"raw": 217}},
                     "rawData": {"condition": {"damage": {"isCurrentlyDamaged": True, "isRoadworthy": False}}},
                 },
@@ -103,6 +107,7 @@ def test_autoscout24_detail_returns_seller_comment_not_portal_text() -> None:
     )
     assert detail["description"] == "1. Hand\nMotorschaden & Rost"
     assert detail["co2_g_km"] == 217.0
+    assert detail["specs"] == {"generation": 132, "body": 136, "month": 8}
     assert detail["declared"]["currently_damaged"] is True
     assert detail["declared"]["had_accident"] is None
 

@@ -225,6 +225,25 @@ def _dig(node: Any, *path: str) -> Any:
     return node
 
 
+_SPEC_FIELDS = {
+    "modelGenerationId": "generation",
+    "modelVariantId": "body",
+    "motorTypeId": "engine",
+    "trimLineId": "trim",
+}
+
+
+def _autoscout24_specs(vehicle: Any) -> dict[str, int]:
+    """Los mismos códigos que da la página de resultados (`NormalizedListing.specs`)."""
+    if not isinstance(vehicle, dict):
+        return {}
+    specs = {name: vehicle[code] for code, name in _SPEC_FIELDS.items() if isinstance(vehicle.get(code), int)}
+    registered = re.match(r"\d{4}-(\d{2})", vehicle.get("firstRegistrationDateRaw") or "")
+    if registered:
+        specs["month"] = int(registered[1])
+    return specs
+
+
 def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
     """Comentario del vendedor, estado declarado y CO₂ de una ficha de AutoScout24."""
     details = _dig(state, "props", "pageProps", "listingDetails")
@@ -248,6 +267,7 @@ def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
         },
         "co2_g_km": float(co2) if isinstance(co2, (int, float)) else None,
         "weight_kg": float(weight) if weight else None,
+        "specs": _autoscout24_specs(vehicle),
         "published_at": details.get("createdTimestampWithOffset"),
     }
 

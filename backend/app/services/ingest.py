@@ -257,12 +257,15 @@ def _keep_seller_text(nl: NormalizedListing, prev: _Seen | None) -> NormalizedLi
     for name in _READ_IN_DETAIL:
         if getattr(nl, name) is None and known.get(name) is not None:
             updates[name] = known[name]
+    # Manda lo ya sabido: si la ficha y la búsqueda difieren, no cambia en cada turno.
+    updates["specs"] = {**nl.specs, **(known.get("specs") or {})}
     return nl.model_copy(update=updates)
 
 
 def _snapshot_needed(prev: _Seen | None, nl: NormalizedListing) -> bool:
     if prev is None or nl.is_historical:
         return True
+    known = prev.raw_data or {}
     return (
         prev.price != _price(nl)
         or prev.mileage != nl.mileage
@@ -271,8 +274,10 @@ def _snapshot_needed(prev: _Seen | None, nl: NormalizedListing) -> bool:
         or prev.seller_comment != nl.seller_comment
         or _image_urls_changed(prev, nl)
         or financed_price(prev.raw_data) != nl.financed_price
-        # Dato que antes no se reconocía bien y el modelo de precios necesita.
-        or bool(nl.fuel and nl.fuel != (prev.raw_data or {}).get("fuel"))
+        # Datos que antes no se reconocían bien y el modelo de precios necesita.
+        or bool(nl.fuel and nl.fuel != known.get("fuel"))
+        or bool(nl.year and nl.year != known.get("year"))
+        or nl.specs != (known.get("specs") or {})
     )
 
 

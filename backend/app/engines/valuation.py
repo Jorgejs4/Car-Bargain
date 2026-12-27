@@ -1,8 +1,9 @@
 """Motor de valoración: un modelo local por país y un modelo europeo.
 
-Cada anuncio se valora por comparación con coches equivalentes, como haría un
-tasador, llevando el precio de cada comparable al año, kilometraje y potencia
-del coche que se valora:
+Con 30 anuncios o más del mismo modelo, su precio se aprende de todos ellos a la vez
+(`price_model.py`). Con menos, cada anuncio se compara con los equivalentes, como haría
+un tasador, llevando el precio de cada comparable al año, kilometraje y potencia del
+coche que se valora:
 
 - **Modelo local** (uno por país): solo comparables de ese país. Responde a
   "¿por cuánto se vende este coche allí?".
@@ -27,13 +28,13 @@ Reglas:
 
 import logging
 import math
-import re
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from statistics import median
 
+import numpy as np
 from scrapers.base.fuel import refine_fuel
 from sqlalchemy import Text, case, cast, func, or_, select, update
 from sqlalchemy.orm import Session
@@ -45,6 +46,7 @@ from app.engines.import_costs import (
     rules_outdated,
     supported_destinations,
 )
+from app.engines.price_model import MIN_CARS, Estimate, PriceModel, version_words
 from app.engines.repairs import RepairEstimate, estimate_repairs
 from app.engines.resale_costs import estimate_resale
 from app.models import Listing, ListingSnapshot, ListingStatus, Vehicle
@@ -54,7 +56,7 @@ from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v7"
+MODEL_VERSION = "market-v8"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -79,6 +81,13 @@ _SALE_QUANTILE = 1 / 3
 # no discrepen. La mitad central, ya ajustada, no puede ocupar más de un 25 % del valor.
 _MIN_CLOSE_FOR_SALE = 4
 _MAX_SALE_SPREAD = 0.25
+# Con el precio aprendido de todo el modelo se sabe el error esperado (`Estimate.sd`): hasta
+# dónde se enseña un valor, se da por fiable y se calcula un margen con él.
+_MAX_SD = 0.17
+_HIGH_CONFIDENCE_SD = 0.09
+_MAX_SALE_SD = 0.11
+# Un tercio de los anuncios pide menos que el valor menos estas desviaciones.
+_SALE_SDS = 0.45
 
 # Ajustados sobre la mitad de 3.546 anuncios reales (agosto de 2026) y
 # comprobados sobre la otra mitad.
@@ -128,6 +137,8 @@ class MarketRow:
     photo_value: float | None = None  # nota de las fotos, en logaritmo del precio
     financed_price: float | None = None  # el publicado, si `price` es el de contado
     version: str | None = None  # como la escribe el anuncio: "S line 35 TDI"
+    seller_type: str | None = None
+    specs: dict[str, int] = field(default_factory=dict)  # `NormalizedListing.specs`
 
     @property
     def listed_price(self) -> float:
@@ -240,6 +251,10 @@ def find_duplicates(rows: list[MarketRow]) -> dict[int, int]:
 def _is_comparable(row: MarketRow, other: MarketRow, *, strict: bool) -> bool:
     if other.listing_id == row.listing_id or _same_car(row, other):
         return False
+    return _is_similar(row, other, strict=strict)
+
+
+def _is_similar(row: MarketRow, other: MarketRow, *, strict: bool) -> bool:
     # Sin conocer el combustible no se compara: un híbrido enchufable sin
     # etiquetar parecía una ganga frente a los de gasolina, o al revés.
     if not row.fuel or row.fuel != other.fuel:
@@ -255,7 +270,7 @@ def _is_comparable(row: MarketRow, other: MarketRow, *, strict: bool) -> bool:
 def _adjusted_price(row: MarketRow, other: MarketRow) -> float:
     """Precio del comparable llevado al año, km y potencia del coche valorado."""
     price = other.price * math.exp(_YEAR_RATE * (row.year - other.year))
-    if row.km and other.km:
+    if row.km is not None and other.km is not None:
         diff = max(-10.0, min(10.0, (row.km - other.km) / 10_000))
         price *= math.exp(-_KM_RATE_PER_10K * diff)
     if row.power_kw and other.power_kw:
@@ -271,7 +286,7 @@ def _photo_adjustment(difference: float) -> float:
 
 def _similarity(row: MarketRow, other: MarketRow) -> float:
     weight = 1 / (1 + abs(other.year - row.year))
-    if row.km and other.km:
+    if row.km is not None and other.km is not None:
         weight /= 1 + abs(row.km - other.km) / 50_000
     if _conflict(row.transmission, other.transmission):
         weight *= 0.5
@@ -286,7 +301,7 @@ class _VersionWeights:
     """
 
     def __init__(self, pool: list[MarketRow]) -> None:
-        self._words = {row.listing_id: _version_words(row) for row in pool}
+        self._words = {row.listing_id: version_words(row.version) for row in pool}
         self._counts = Counter(word for words in self._words.values() for word in words)
         self._size = len(pool)
 
@@ -294,7 +309,7 @@ class _VersionWeights:
         return sum(math.log((self._size + 1) / (self._counts[word] + 0.5)) for word in words)
 
     def __call__(self, row: MarketRow, others: list[MarketRow]) -> list[float]:
-        mine = self._words.get(row.listing_id) or _version_words(row)
+        mine = self._words.get(row.listing_id) or version_words(row.version)
         weights = []
         for other in others:
             theirs = self._words[other.listing_id]
@@ -304,15 +319,89 @@ class _VersionWeights:
         return weights
 
 
-def _version_words(row: MarketRow) -> frozenset[str]:
-    words = re.findall(r"[^\W_]+", (row.version or "").lower())
-    return frozenset(word for word in words if len(word) > 1 or word.isdigit())
+def _count_comparables(rows: list[MarketRow], pool: list[MarketRow]) -> list[Counter]:
+    """Por cada coche, cuántos comparables tiene en cada país (`_is_comparable`, en bloque)."""
+    fuels = {fuel: i for i, fuel in enumerate({row.fuel for row in pool if row.fuel})}
+    countries = sorted({row.country for row in pool})
+    pool_fuel = np.array([fuels.get(row.fuel, -1) for row in pool])
+    pool_year = np.array([row.year for row in pool])
+    pool_power = np.array([row.power_kw or np.nan for row in pool], float)
+    in_country = np.array([[row.country == country for country in countries] for row in pool])
+    counts = []
+    for row in rows:
+        ratio = pool_power / (row.power_kw or np.nan)
+        similar = (
+            (pool_fuel == fuels.get(row.fuel, -2))
+            & (np.abs(pool_year - row.year) <= 3)
+            & (np.isnan(ratio) | ((ratio >= 0.65) & (ratio <= 1.55)))
+        )
+        counts.append(Counter(dict(zip(countries, map(int, in_country[similar].sum(0)), strict=True))))
+    return counts
+
+
+class _LearnedPrices:
+    """Los valores de todos los coches de un modelo con anuncios de sobra (`price_model.py`)."""
+
+    def __init__(self, rows: list[MarketRow], pool: list[MarketRow], duplicates: dict[int, int]) -> None:
+        in_country = Counter(row.country for row in pool)
+        self._countries = [country for country, cars in in_country.items() if cars >= MIN_COMPARABLES]
+        self._duplicates = duplicates
+        self._pool = pool
+        self._listed = {row.listing_id: row for row in pool}
+        self._model = PriceModel(pool)
+        self.photo_slope, self.usual_photo = self._model.photo_slope, self._model.usual_photo
+        self._values = dict(zip((row.listing_id for row in rows), self._calculate(rows), strict=True))
+        self._rows = {row.listing_id: row for row in rows}
+
+    def _calculate(self, rows: list[MarketRow]) -> list[tuple[dict[str, Estimate], Counter]]:
+        own_ads = [self._duplicates.get(row.listing_id, row.listing_id) for row in rows]
+        estimates = self._model.estimate(rows, self._countries, own_ads)
+        counts = _count_comparables(rows, self._pool)
+        for row, own_ad, count in zip(rows, own_ads, counts, strict=True):
+            own = self._listed.get(own_ad)
+            if own is not None and _is_similar(row, own, strict=False):
+                count[own.country] -= 1
+        return list(zip(estimates, counts, strict=True))
+
+    def __call__(self, row: MarketRow) -> tuple[dict[str, Estimate], Counter]:
+        if self._rows.get(row.listing_id) == row:
+            return self._values[row.listing_id]
+        return self._calculate([row])[0]
+
+
+def _learned_valuation(estimates: list[Estimate], *, comparables: int, everywhere: int) -> Valuation | None:
+    """Media de las estimaciones de uno o varios países, si es de fiar.
+
+    El modelo aprende de todos los países: los comparables que exige pueden ser de
+    cualquiera (`everywhere`). Si en el del valor hay pocos, ya lo dice el error esperado.
+    """
+    sd = sum(estimate.sd for estimate in estimates) / len(estimates)
+    if everywhere < MIN_COMPARABLES or sd > _MAX_SD:
+        return None
+    dealer = sum(estimate.log_dealer for estimate in estimates) / len(estimates)
+    can_sell = everywhere >= MIN_SALE_COMPARABLES and sd <= _MAX_SALE_SD
+    return Valuation(
+        value=math.exp(sum(estimate.log_value for estimate in estimates) / len(estimates)),
+        comparables=comparables,
+        confidence=CONFIDENCE_HIGH if sd <= _HIGH_CONFIDENCE_SD else CONFIDENCE_MEDIUM,
+        countries=len(estimates),
+        sale_value=math.exp(dealer - _SALE_SDS * sd) if can_sell else None,
+    )
 
 
 class MarketModels:
-    """Los modelos locales y el europeo, construidos sobre los mismos anuncios."""
+    """Los modelos locales y el europeo, construidos sobre los mismos anuncios.
+
+    Con 30 coches o más del mismo modelo se aprende el precio de todos ellos juntos
+    (`price_model.py`); con menos, se ajustan los comparables uno a uno.
+    """
 
     def __init__(self, rows: list[MarketRow]) -> None:
+        self._rows: dict[tuple[str, str], list[MarketRow]] = defaultdict(list)
+        for row in rows:
+            if not row.has_problem and row.year:
+                self._rows[row.brand, row.model].append(row)
+        self._learned: tuple[tuple[str, str], _LearnedPrices] | None = None
         self._pool: dict[tuple[str, str], list[MarketRow]] = defaultdict(list)
         self.duplicates = find_duplicates(rows)
         for row in rows:
@@ -335,10 +424,24 @@ class MarketModels:
 
     def photo_effect(self, row: MarketRow) -> float | None:
         """Cuánto suben o bajan las fotos el valor frente a la mediana de su modelo."""
+        learned = self._learned_prices(row)
+        if learned is not None and row.photo_value is not None:
+            return round(math.exp(learned.photo_slope * (row.photo_value - learned.usual_photo)) - 1, 4)
         reference = self._photo_reference.get((row.brand, row.model))
         if row.photo_value is None or reference is None:
             return None
         return round(math.exp(_photo_adjustment(row.photo_value - reference)) - 1, 4)
+
+    def _learned_prices(self, row: MarketRow) -> _LearnedPrices | None:
+        key = row.brand, row.model
+        pool = self._pool.get(key, [])
+        if len(pool) < MIN_CARS or not row.year:
+            return None
+        if self._learned is None or self._learned[0] != key:
+            # Solo se guarda uno: cada modelo ocupa decenas de MB.
+            self._learned = None
+            self._learned = key, _LearnedPrices(self._rows[key], pool, self.duplicates)
+        return self._learned[1]
 
     def _value(self, row: MarketRow, pool: list[MarketRow], *, per_country: bool) -> Valuation | None:
         if not row.year:
@@ -382,6 +485,15 @@ class MarketModels:
 
     def local(self, row: MarketRow) -> dict[str, Valuation]:
         """Valor del coche en cada país que tenga comparables suficientes."""
+        learned = self._learned_prices(row)
+        if learned is not None:
+            estimates, comparables = learned(row)
+            everywhere = comparables.total()
+            found = {
+                country: _learned_valuation([estimate], comparables=comparables[country], everywhere=everywhere)
+                for country, estimate in estimates.items()
+            }
+            return {country: value for country, value in found.items() if value is not None}
         by_country: dict[str, list[MarketRow]] = defaultdict(list)
         for other in self._pool.get((row.brand, row.model), []):
             by_country[other.country].append(other)
@@ -392,6 +504,13 @@ class MarketModels:
 
     def european(self, row: MarketRow) -> Valuation | None:
         """Valor europeo; exige al menos dos países para no ser un modelo local."""
+        learned = self._learned_prices(row)
+        if learned is not None:
+            estimates, comparables = learned(row)
+            if len(estimates) < 2:
+                return None
+            everywhere = comparables.total()
+            return _learned_valuation([*estimates.values()], comparables=everywhere, everywhere=everywhere)
         value = self._value(row, self._pool.get((row.brand, row.model), []), per_country=True)
         return value if value is not None and value.countries >= 2 else None
 
@@ -488,7 +607,7 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
 
 # "Subasta" en los idiomas de los portales (expresión regular de PostgreSQL).
 _AUCTION_PATTERN = r"\m(auction|veiling|subasta|asta|ench[eè]res?|versteigerung|auktion)\M"
-_OWN_FIELDS = ("year", "fuel", "transmission", "power_kw", "co2_g_km")
+_OWN_FIELDS = ("fuel", "transmission", "power_kw", "co2_g_km")
 
 
 def fetch_market_rows(session: Session) -> list[MarketRow]:
@@ -504,7 +623,9 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             ListingSnapshot.mileage,
             ListingSnapshot.title.op("~*")(_AUCTION_PATTERN).label("auction"),
             func.coalesce(raw["variant"].astext, ListingSnapshot.title).label("version"),
-            *(raw[name].astext.label(name) for name in (*_OWN_FIELDS, "weight_kg", "financed_price")),
+            *(raw[name].astext.label(name) for name in ("year", *_OWN_FIELDS, "weight_kg", "financed_price")),
+            raw["specs"].label("specs"),
+            func.extract("year", ListingSnapshot.scraped_at).label("seen_in"),
         )
         .distinct(ListingSnapshot.listing_id)
         .order_by(
@@ -536,8 +657,16 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             latest.c.weight_kg,
             latest.c.financed_price,
             latest.c.version,
+            latest.c.specs,
+            Listing.seller_type,
             Vehicle.brand,
             Vehicle.model,
+            case(
+                (latest.c.year.is_not(None), latest.c.year),
+                # Sin año ni kilómetros está a estrenar: aún no tiene matrícula.
+                (func.coalesce(latest.c.mileage, 0) <= _MIN_USED_KM, cast(latest.c.seen_in, Text)),
+                else_=cast(Vehicle.year, Text),
+            ).label("year"),
             # Los datos del propio anuncio mandan: el vehículo emparejado puede
             # ser de un año más o menos.
             *(
@@ -583,6 +712,8 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                 photo_value=float(r.photo_value) if r.photo_value else None,
                 financed_price=float(r.financed_price) if r.financed_price else None,
                 version=r.version,
+                seller_type=r.seller_type,
+                specs=r.specs or {},
             )
         )
     return rows
@@ -636,7 +767,8 @@ def score_all(session: Session) -> dict:
     scored = opportunities = 0
     block: list[dict] = []
     errors: dict[str, list[float]] = defaultdict(list)
-    for row in rows:
+    # Los de cada modelo, seguidos: así el motor lo aprende una sola vez.
+    for row in sorted(rows, key=lambda row: (row.brand, row.model)):
         analysis = analyze(row, models)
         values = _listing_values(row, analysis)
         scored += values["predicted_price"] is not None

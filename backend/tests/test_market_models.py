@@ -67,7 +67,7 @@ def test_each_country_has_its_own_value_and_cheapest_goes_first() -> None:
 
 def test_european_model_is_not_dominated_by_the_country_with_most_ads() -> None:
     car = _row(1, "IT", 15_000)
-    rows = [car, *_market("ES", 20_000, 100, n=60), *_market("DE", 14_000, 10), *_market("FR", 15_000, 20)]
+    rows = [car, *_market("ES", 20_000, 100, n=18), *_market("DE", 14_000, 10), *_market("FR", 15_000, 20)]
 
     europe = MarketModels(rows).european(car)
 

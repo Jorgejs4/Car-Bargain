@@ -256,7 +256,7 @@ def _item(
         archive_reason = "Marcado como vendido"
     elif listing.status in (ListingStatus.STALE, ListingStatus.REMOVED):
         archive_reason = "No localizado recientemente en la fuente"
-    elif comparison_count < 3:
+    elif listing.predicted_price is None:
         archive_reason = "No hay suficientes unidades para comparar"
     else:
         archive_reason = None
