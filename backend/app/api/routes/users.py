@@ -12,7 +12,6 @@ from sqlalchemy.orm import Session
 
 from app.db.session import get_db
 from app.models import (
-    AlertPreference,
     FavoriteListing,
     Listing,
     Notification,
@@ -26,8 +25,9 @@ from app.schemas import (
     NotificationRead,
     SavedSearchCreate,
     SavedSearchRead,
+    SavedSearchUpdate,
 )
-from app.services.alerts import evaluate_alerts
+from app.services.alerts import ensure_preference, evaluate_alerts
 from app.services.auth import get_user_key
 from app.services.email_sender import alert_mailbox, send_deal_email
 
@@ -35,18 +35,10 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/users", tags=["users"])
 
-def _get_or_create_preference(db: Session, user_key: str) -> AlertPreference:
-    pref = db.scalar(select(AlertPreference).where(AlertPreference.user_key == user_key))
-    if pref is None:
-        pref = AlertPreference(user_key=user_key)
-        db.add(pref)
-        db.flush()
-    return pref
-
 
 @router.get("/me/preferences", response_model=AlertPreferenceRead, summary="Preferencias de alerta del usuario")
 def get_preferences(db: Session = Depends(get_db), user_key: str = Depends(get_user_key)) -> AlertPreferenceRead:
-    pref = _get_or_create_preference(db, user_key)
+    pref = ensure_preference(db, user_key)
     db.commit()
     return AlertPreferenceRead.model_validate(pref)
 
@@ -57,7 +49,7 @@ def update_preferences(
     db: Session = Depends(get_db),
     user_key: str = Depends(get_user_key),
 ) -> AlertPreferenceRead:
-    pref = _get_or_create_preference(db, user_key)
+    pref = ensure_preference(db, user_key)
     data = payload.model_dump(exclude_unset=True)
     for key, value in data.items():
         setattr(pref, key, value)
@@ -78,7 +70,7 @@ def trigger_evaluation(
     last_id = db.scalar(select(func.max(Notification.id))) or 0
     result = evaluate_alerts(db, user_key)
     emails_sent = 0
-    pref = _get_or_create_preference(db, user_key)
+    pref = ensure_preference(db, user_key)
     if user_key == alert_mailbox() and pref.notify_email and result.notified:
         notifications = db.scalars(
             select(Notification)
@@ -106,14 +98,19 @@ def list_notifications(
     limit: int = Query(50, ge=1, le=200),
     user_key: str = Depends(get_user_key),
 ) -> list[NotificationRead]:
-    pref = _get_or_create_preference(db, user_key)
+    pref = ensure_preference(db, user_key)
     db.commit()
     query = select(Notification).where(Notification.preference_id == pref.id)
     if unread:
         query = query.where(Notification.status != NotificationStatus.READ.value)
     if not pref.notify_web:
         return []
-    query = query.order_by(Notification.created_at.desc()).limit(limit)
+    # Una ronda crea todos sus avisos a la vez: primero los de búsquedas y favoritos.
+    query = query.order_by(
+        Notification.created_at.desc(),
+        Notification.body["kind"].astext == "deal",
+        Notification.id.desc(),
+    ).limit(limit)
     notifications = db.scalars(query).all()
     return [NotificationRead.model_validate(n) for n in notifications]
 
@@ -123,7 +120,7 @@ def list_notifications(
     summary="Marca una notificación como leída",
 )
 def mark_as_read(notification_id: int, db: Session = Depends(get_db), user_key: str = Depends(get_user_key)) -> dict:
-    pref = _get_or_create_preference(db, user_key)
+    pref = ensure_preference(db, user_key)
     notification = db.get(Notification, notification_id)
     if notification is None or notification.preference_id != pref.id:
         raise HTTPException(status_code=404, detail="Notificación no encontrada")
@@ -187,6 +184,30 @@ def list_saved_searches(db: Session = Depends(get_db), user_key: str = Depends(g
 def create_saved_search(payload: SavedSearchCreate, db: Session = Depends(get_db), user_key: str = Depends(get_user_key)) -> SavedSearchRead:
     search = SavedSearch(user_key=user_key, name=payload.name.strip(), filters=payload.filters)
     db.add(search)
+    db.commit()
+    db.refresh(search)
+    return SavedSearchRead.model_validate(search)
+
+
+@router.patch(
+    "/me/saved-searches/{search_id}",
+    response_model=SavedSearchRead,
+    summary="Activa o desactiva los avisos de una búsqueda",
+)
+def update_saved_search(
+    search_id: int,
+    payload: SavedSearchUpdate,
+    db: Session = Depends(get_db),
+    user_key: str = Depends(get_user_key),
+) -> SavedSearchRead:
+    search = db.scalar(
+        select(SavedSearch).where(SavedSearch.id == search_id, SavedSearch.user_key == user_key)
+    )
+    if search is None:
+        raise HTTPException(status_code=404, detail="Búsqueda no encontrada")
+    if payload.notify and not search.notify:
+        search.notify_since = func.now()  # al reactivarla, solo lo que salga desde ahora
+    search.notify = payload.notify
     db.commit()
     db.refresh(search)
     return SavedSearchRead.model_validate(search)

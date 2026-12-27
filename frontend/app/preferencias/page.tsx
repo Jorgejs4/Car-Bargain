@@ -136,7 +136,7 @@ function Preferences() {
   return (
     <Page width="narrow">
       <PageHeader title="Configurar avisos">
-        Recibirás un aviso cuando un coche cumpla todos estos criterios. Deja vacío lo que no te importe.
+        Recibirás un aviso cuando un coche cumpla todos estos criterios. Deja vacío lo que no te importe; si no rellenas nada, solo te avisaremos de las oportunidades. También te avisaremos si baja un favorito y si sale un coche o cambia un precio en tus búsquedas guardadas, salvo en las que quites «Avisarme».
       </PageHeader>
 
       <Panel title="Presupuesto">
@@ -147,9 +147,9 @@ function Preferences() {
       </Panel>
 
       <Panel title="Rentabilidad">
-        <p className="mb-4 text-sm text-muted">Margen: venta estimada en España menos la compra y la importación.</p>
+        <p className="mb-4 text-sm text-muted">Margen neto: venta estimada en España menos la compra, la importación, el IVA y los gastos de reventa.</p>
         <div className="grid gap-4 sm:grid-cols-2">
-          {number("min_profit", "Margen mínimo (€)", "500")}
+          {number("min_profit", "Margen neto mínimo (€)", "500")}
           {number("min_roi", "Rentabilidad mínima (%)", "10", true)}
           {number("max_risk_score", "Riesgo máximo (%)", "70", true)}
         </div>

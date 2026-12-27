@@ -9,7 +9,6 @@
 - Lock Redis anti-solapamiento y observabilidad mínima por ejecución.
 """
 
-import json
 import logging
 import time
 from dataclasses import asdict
@@ -36,7 +35,7 @@ from app.models import (
 )
 from app.schemas.photo_analysis import PhotoAnalysisResult
 from app.services.alerts import EvalResult, evaluate_alerts
-from app.services.detail_text import fetch_listing_detail
+from app.services.detail_text import DetailBlockedError, fetch_listing_detail
 from app.services.email_sender import alert_mailbox, send_deal_email
 from app.services.ingest import ingest_listings
 from app.services.listing_images import delete_local_images, ensure_local_images
@@ -54,6 +53,7 @@ from app.services.vision import (
     get_vision_analyzer,
     release_vision_analyzer,
 )
+from app.services.worker_activity import note_activity, publish_last_run
 from celery.signals import task_postrun, task_prerun
 from scrapers.autoscout24.scraper import AutoScout24Scraper
 from scrapers.base.condition import (
@@ -75,7 +75,6 @@ from workers.memory import return_free_memory
 logger = logging.getLogger(__name__)
 
 _LOCK_KEY_TEMPLATE = "scraper:{}:running"
-_LAST_RUN_KEY_TEMPLATE = "scraper:{}:last_run"
 
 
 def _redis() -> redis.Redis:
@@ -102,14 +101,6 @@ def _release_lock(source: str) -> None:
         logger.warning("No se pudo liberar el lock de %s", source)
 
 
-def _publish_last_run(summary: dict, source: str) -> None:
-    """Publica un resumen de la ejecución en Redis (observabilidad mínima). Fail-open."""
-    try:
-        _redis().set(_LAST_RUN_KEY_TEMPLATE.format(source), json.dumps(summary), ex=7 * 24 * 3600)
-    except redis.RedisError:
-        logger.warning("No se pudo publicar el resumen de ejecución en Redis")
-
-
 def _latest_snapshot(session: Session, listing_id: int) -> ListingSnapshot | None:
     return session.scalar(
         select(ListingSnapshot)
@@ -133,9 +124,11 @@ def _free_photo_model(task=None, **_) -> None:
 
 
 @task_postrun.connect
-def _return_memory(**_) -> None:
-    """Sin esto cada tarea deja su pico reservado y la siguiente se suma encima."""
+def _finish_task(task=None, **_) -> None:
+    """Sin devolver la memoria, cada tarea deja su pico y la siguiente se suma encima."""
     return_free_memory()
+    if task is not None:
+        note_activity(task.name)
 
 
 def _enqueue_analyze(listing_id: int) -> None:
@@ -165,9 +158,8 @@ def scrape_mobile_de(
     )
 
 
-def models_for_run(now: float | None = None, size: int | None = None) -> list[str]:
+def models_for_run(models: list[str], *, size: int, now: float | None = None) -> list[str]:
     """Modelos de este turno. Rotan cada seis horas, sin guardar estado."""
-    models, size = settings.scraper_target_models, size or settings.scraper_models_per_run
     if len(models) <= size:
         return list(models)
     start = int((time.time() if now is None else now) // (6 * 3600)) * size
@@ -192,7 +184,7 @@ def scrape_autoscout24(
         max_pages=max_pages,
         save_raw_response=save_raw_response,
         enqueue_image_downloads=enqueue_image_downloads,
-        scraper_kwargs={"country_codes": ["EU"], "models": models_for_run() or None},
+        scraper_kwargs={"country_codes": ["EU"], "models": models_for_run(settings.scraper_target_models, size=settings.scraper_models_per_run) or None},
     )
 
 
@@ -216,7 +208,9 @@ def scrape_autoscout24_spain() -> dict:
         unique_cars=True,
         scraper_kwargs={
             "country_codes": ["E"],
-            "models": models_for_run(size=settings.scraper_spain_models_per_run),
+            "models": models_for_run(
+                settings.scraper_target_models, size=settings.scraper_spain_models_per_run
+            ),
         },
     )
 
@@ -237,17 +231,22 @@ def _unique_cars(listings: list[NormalizedListing]) -> list[NormalizedListing]:
     retry_kwargs={"max_retries": 3},
 )
 def scrape_coches_net(
-    max_pages: int = 1,
+    max_pages: int = settings.coches_net_pages,
     save_raw_response: bool = True,
-    enqueue_image_downloads: bool = True,
+    enqueue_image_downloads: bool = False,
 ) -> dict:
-    """Scrapea coches.net e ingesta los anuncios."""
+    """Busca en coches.net la familia de modelos que toca en este turno.
+
+    No encola las fichas: `text.enrich_pending` lee unas pocas con su propio cupo.
+    """
     return _run_scrape(
         "coches_net",
         CochesNetScraper(),
         max_pages=max_pages,
         save_raw_response=save_raw_response,
         enqueue_image_downloads=enqueue_image_downloads,
+        unique_cars=True,
+        scraper_kwargs={"models": models_for_run(settings.coches_net_target_models, size=1)},
     )
 
 
@@ -313,13 +312,29 @@ def _run_scrape(
             result.events_emitted,
             result.skipped,
         )
-        _publish_last_run(summary, source)
+        publish_last_run(summary, source)
         return summary
+    except Exception as exc:
+        publish_last_run({"source": source, "error": type(exc).__name__}, source)
+        raise
     finally:
         _release_lock(source)
 
 
-@celery_app.task(name="text.enrich", autoretry_for=(httpx.HTTPError,), retry_backoff=True, retry_kwargs={"max_retries": 2})
+# Portales que han bloqueado una ficha: insistir solo alarga el bloqueo.
+_blocked_until: dict[str, float] = {}
+_BLOCK_PAUSE_SECONDS = 5 * 3600
+
+
+# Las tareas de un solo anuncio son miles al día y nadie lee su resultado: guardarlo
+# gastaba comandos del plan gratuito de Upstash.
+@celery_app.task(
+    name="text.enrich",
+    ignore_result=True,
+    autoretry_for=(httpx.HTTPError,),
+    retry_backoff=True,
+    retry_kwargs={"max_retries": 2},
+)
 def enrich_listing_text(listing_id: int) -> dict:
     """Obtiene descripción de detalle y analiza título + descripción."""
     db = SessionLocal()
@@ -330,15 +345,18 @@ def enrich_listing_text(listing_id: int) -> dict:
         latest = _latest_snapshot(db, listing_id)
         if latest is None:
             return {"listing_id": listing_id, "status": "no_snapshot"}
+        if time.monotonic() < _blocked_until.get(listing.source, 0):
+            return {"listing_id": listing_id, "status": "blocked"}
 
         fetch_status = "ok"
         try:
             detail = fetch_listing_detail(listing.source, listing.url)
+        except DetailBlockedError:
+            # Queda pendiente para el siguiente turno, igual que las demás de ese portal.
+            _blocked_until[listing.source] = time.monotonic() + _BLOCK_PAUSE_SECONDS
+            return {"listing_id": listing_id, "status": "blocked"}
         except httpx.HTTPStatusError as exc:
             # Una ficha que ya no existe no vuelve: se anota y no se repite.
-            if exc.response.status_code == 403:
-                # Bloqueo del portal: queda pendiente para el siguiente turno.
-                return {"listing_id": listing_id, "status": "blocked"}
             if exc.response.status_code not in (404, 410):
                 raise
             detail = {}
@@ -369,7 +387,19 @@ def enrich_listing_text(listing_id: int) -> dict:
             if vehicle is not None and vehicle.co2_g_km is None:
                 vehicle.co2_g_km = co2
 
-        if description != latest.description or seller_comment != latest.seller_comment:
+        if listing.published_at is None and detail.get("published_at"):
+            listing.published_at = datetime.fromisoformat(detail["published_at"])
+        known = latest.raw_data or {}
+        read = {
+            name: detail[name]
+            for name in ("co2_g_km", "weight_kg", "transmission")
+            if detail.get(name) is not None and detail[name] != known.get(name)
+        }
+        if (
+            description != latest.description
+            or seller_comment != latest.seller_comment
+            or read
+        ):
             now = datetime.now(timezone.utc)
             db.add(
                 ListingSnapshot(
@@ -384,11 +414,11 @@ def enrich_listing_text(listing_id: int) -> dict:
                     seller_type=latest.seller_type,
                     location=latest.location,
                     condition_signals=signals,
-                    raw_data={**(latest.raw_data or {}), "detail_enriched": True, "co2_g_km": co2},
+                    raw_data={**known, "detail_enriched": True, **read},
                 )
             )
             # Leer la ficha por primera vez no es un cambio hecho por el vendedor.
-            if seller_text(latest.description):
+            if seller_text(latest.description) and description != latest.description:
                 db.add(
                     ListingEvent(
                         listing_id=listing.id,
@@ -414,11 +444,18 @@ def enrich_listing_text(listing_id: int) -> dict:
 
 def pending_text_ids(db: Session, limit: int) -> list[int]:
     """Anuncios vivos sin ficha leída por la versión actual del analizador."""
+    portion = min(settings.coches_net_details_per_run, limit)
+    slow = _pending_text(db, Listing.source == "coches_net", portion)
+    return slow + _pending_text(db, Listing.source != "coches_net", limit - len(slow))
+
+
+def _pending_text(db: Session, source_filter, limit: int) -> list[int]:
     signals = Listing.text_signals
     return list(
         db.scalars(
             select(Listing.id)
             .where(
+                source_filter,
                 Listing.status == ListingStatus.ACTIVE,
                 Listing.is_historical.is_(False),
                 or_(
@@ -464,7 +501,7 @@ def _photo_sample(urls: list[str]) -> list[str]:
 
 # En Redis, 9 es la última prioridad: las fotos son lentas (hasta 16 por coche) y
 # no deben retrasar los scrapers, la lectura de fichas ni el cálculo de precios.
-@celery_app.task(name="images.download", priority=9)
+@celery_app.task(name="images.download", priority=9, ignore_result=True)
 def download_listing_images(listing_id: int) -> dict:
     """Descarga las imágenes del último snapshot a `raw/<source>/images/<listing_id>/`.
 
@@ -520,7 +557,7 @@ def _mark_without_photos(listing_id: int) -> None:
         db.close()
 
 
-@celery_app.task(name="images.analyze", priority=9)
+@celery_app.task(name="images.analyze", priority=9, ignore_result=True)
 def analyze_listing_images(listing_id: int) -> dict:
     """Analiza las fotos del último snapshot (CLIP zero-shot) y actualiza el listing."""
     if not settings.cv_enabled:
@@ -757,18 +794,6 @@ def score_bargains() -> dict:
         db.close()
 
 
-# `score.bargains` ya calcula costes y márgenes en la misma pasada. Estos dos
-# nombres se mantienen para no romper disparos externos ya configurados.
-@celery_app.task(name="import.costs")
-def compute_import_costs() -> dict:
-    return {"skipped": True, "reason": "included_in_score_bargains"}
-
-
-@celery_app.task(name="score.cross_border")
-def score_cross_border() -> dict:
-    return {"skipped": True, "reason": "included_in_score_bargains"}
-
-
 @celery_app.task(name="alerts.evaluate")
 def evaluate_alerts_task() -> dict:
     """Fase 10: genera notificaciones y envía emails para los que cumplen las preferencias."""
@@ -777,9 +802,7 @@ def evaluate_alerts_task() -> dict:
     try:
         last_id = db.scalar(select(func.max(Notification.id))) or 0
         result = EvalResult()
-        for user_key in db.scalars(
-            select(User.email).join(AlertPreference, AlertPreference.user_key == User.email)
-        ).all():
+        for user_key in db.scalars(select(User.email)).all():
             result += evaluate_alerts(db, user_key)
         emails_sent = 0
         emails_failed = 0

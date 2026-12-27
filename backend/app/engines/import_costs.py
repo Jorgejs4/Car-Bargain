@@ -3,16 +3,26 @@
 Calcula lo que cuesta llevar un coche usado de un país de la UE a otro:
 transporte, impuesto de matriculación, inspección y gestión.
 
-Las reglas están versionadas por país de destino y año. Solo se ofrecen
-destinos cuyo impuesto está modelado (`supported_destinations`); para el resto
-se informa del valor de mercado, pero no se publica un margen que ignoraría
-impuestos altos (malus en Francia, BPM en Países Bajos, NoVA en Austria...).
+Las reglas están versionadas por país de destino y año. Los impuestos están en
+`registration_taxes.py`. Si a un coche le falta un dato que el impuesto del destino
+necesita, no hay estimación (`None`) y tampoco margen: no se inventa. Los países sin
+reglas (Bélgica, Austria, Luxemburgo...) solo informan del valor de mercado.
 
 Son estimaciones orientativas, no asesoramiento fiscal.
 """
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
+
+from app.engines.registration_taxes import (
+    TaxedCar,
+    france,
+    germany,
+    italy,
+    netherlands,
+    spain,
+)
 
 
 @dataclass
@@ -28,69 +38,74 @@ class ImportEstimate:
     total_import_cost: float  # suma de todos los costes
     taxable_base: float  # valor sobre el que se aplica el impuesto
     co2_g_km: float | None
-    rules_version: str  # p. ej. "ES_2026"
+    rules_version: str  # p. ej. "ES_2027"
 
 
 @dataclass(frozen=True)
 class DestinationRules:
-    version: str
-    tax_rate: Callable[[float | None], float]
-    transport: dict[str, float]
-    default_transport: float
+    tax: Callable[[TaxedCar, date], float | None]
     inspection: float
     fees: float
 
 
-def _spain_tax_rate(co2_g_km: float | None) -> float:
-    """Tipo estatal del IEDMT por CO₂ (algunas comunidades aplican recargo).
+# Inspección y gestión son importes orientativos. En Francia, la gestión incluye la
+# tasa regional del permiso de circulación; en Italia, ACI, Motorizzazione y timbres.
+_SPAIN = DestinationRules(tax=spain, inspection=150.0, fees=100.0)
+_GERMANY = DestinationRules(tax=germany, inspection=150.0, fees=100.0)
+_FRANCE = DestinationRules(tax=france, inspection=100.0, fees=450.0)
+_ITALY = DestinationRules(tax=italy, inspection=100.0, fees=100.0)
+_NETHERLANDS = DestinationRules(tax=netherlands, inspection=150.0, fees=100.0)
 
-    Tramos de la AEAT: hasta 120 g/km exento; más de 120 y menos de 160, 4,75 %;
-    desde 160 y menos de 200, 9,75 %; desde 200, 14,75 %. Sin dato de CO₂ se
-    toma el tipo máximo para no prometer un margen que quizá no exista.
-    """
-    if co2_g_km is None or co2_g_km >= 200:
-        return 0.1475
-    if co2_g_km >= 160:
-        return 0.0975
-    if co2_g_km > 120:
-        return 0.0475
-    return 0.0
-
-
-# Transporte, inspección y gestión son importes orientativos.
+# Cada año se revisa la ley de cada país y se añade su línea. Para 2027 se leyeron las
+# normas vigentes el 27 de diciembre de 2026: los impuestos de un coche usado de
+# Francia y Países Bajos dependen de su año de matriculación, y esos baremos ya están
+# publicados. Los de coches matriculados en 2027 faltan: esos quedan sin calcular.
 _RULES: dict[tuple[str, int], DestinationRules] = {
-    ("ES", 2026): DestinationRules(
-        version="ES_2026",
-        tax_rate=_spain_tax_rate,
-        transport={
-            "DE": 800.0,
-            "FR": 600.0,
-            "IT": 900.0,
-            "NL": 1000.0,
-            "BE": 900.0,
-            "AT": 1100.0,
-            "LU": 950.0,
-            "PT": 400.0,
-        },
-        default_transport=1000.0,
-        inspection=150.0,
-        fees=100.0,
-    ),
-    # Alemania no tiene impuesto de matriculación, solo tasas.
-    ("DE", 2026): DestinationRules(
-        version="DE_2026",
-        tax_rate=lambda _co2: 0.0,
-        transport={"ES": 800.0},
-        default_transport=800.0,
-        inspection=150.0,
-        fees=100.0,
-    ),
+    (country, year): rules
+    for year in (2026, 2027)
+    for country, rules in {
+        "ES": _SPAIN,
+        "DE": _GERMANY,
+        "FR": _FRANCE,
+        "IT": _ITALY,
+        "NL": _NETHERLANDS,
+    }.items()
 }
+LAST_REVIEWED_YEAR = max(year for _, year in _RULES)
+
+# Transporte orientativo entre cada par de países, igual en los dos sentidos.
+_TRANSPORT = {
+    frozenset(pair.split("-")): cost
+    for pair, cost in {
+        "ES-DE": 800.0, "ES-FR": 600.0, "ES-IT": 900.0, "ES-NL": 1000.0, "ES-BE": 900.0,
+        "ES-AT": 1100.0, "ES-LU": 950.0, "ES-PT": 400.0,
+        "DE-FR": 600.0, "DE-IT": 700.0, "DE-NL": 400.0, "DE-BE": 400.0, "DE-AT": 450.0, "DE-LU": 400.0,
+        "FR-IT": 650.0, "FR-NL": 550.0, "FR-BE": 450.0, "FR-AT": 750.0, "FR-LU": 450.0,
+        "IT-NL": 850.0, "IT-BE": 850.0, "IT-AT": 550.0, "IT-LU": 750.0,
+        "NL-BE": 300.0, "NL-AT": 700.0, "NL-LU": 400.0,
+    }.items()
+}  # fmt: skip
+_DEFAULT_TRANSPORT = 1000.0
 
 
-def supported_destinations(rules_year: int = 2026) -> frozenset[str]:
+def _today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
+def _rules_year(today: date) -> int:
+    """Año de las reglas: el actual o, si aún no se ha revisado, el último revisado."""
+    return min(today.year, LAST_REVIEWED_YEAR)
+
+
+def rules_outdated(today: date | None = None) -> bool:
+    """True si ha empezado un año cuyas leyes nadie ha revisado todavía."""
+    return (today or _today()).year > LAST_REVIEWED_YEAR
+
+
+def supported_destinations(today: date | None = None) -> frozenset[str]:
     """Países de destino con impuestos modelados."""
-    return frozenset(country for country, year in _RULES if year == rules_year)
+    year = _rules_year(today or _today())
+    return frozenset(country for country, rules_year in _RULES if rules_year == year)
 
 
 def estimate_import(
@@ -100,10 +115,15 @@ def estimate_import(
     price_eur: float,
     co2_g_km: float | None = None,
     fuel: str | None = None,
-    rules_year: int = 2026,
-) -> ImportEstimate:
-    """Coste de importar un coche a `target_country`."""
+    year: int | None = None,
+    power_kw: float | None = None,
+    weight_kg: float | None = None,
+    today: date | None = None,
+) -> ImportEstimate | None:
+    """Coste de importar un coche a `target_country`; `None` si falta un dato."""
     source, target = source_country.upper(), target_country.upper()
+    today = today or _today()
+    rules_year = _rules_year(today)
     rules = _RULES.get((target, rules_year))
     if rules is None:
         raise ValueError(f"Sin reglas de importación para {target} {rules_year}")
@@ -113,10 +133,14 @@ def estimate_import(
     if source == target:
         transport = tax = inspection = fees = 0.0
     else:
-        transport = rules.transport.get(source, rules.default_transport)
-        # Se usa el precio de compra como valor de mercado. Hacienda puede
-        # aplicar sus tablas si dan un valor superior.
-        tax = round(price_eur * rules.tax_rate(co2_g_km), 2)
+        car = TaxedCar(
+            price=price_eur, year=year, co2_g_km=co2_g_km, fuel=fuel, power_kw=power_kw, weight_kg=weight_kg
+        )
+        tax = rules.tax(car, today)
+        if tax is None:
+            return None
+        tax = round(tax, 2)
+        transport = _TRANSPORT.get(frozenset((source, target)), _DEFAULT_TRANSPORT)
         inspection, fees = rules.inspection, rules.fees
 
     return ImportEstimate(
@@ -129,5 +153,5 @@ def estimate_import(
         total_import_cost=round(transport + tax + inspection + fees, 2),
         taxable_base=price_eur,
         co2_g_km=co2_g_km,
-        rules_version=rules.version,
+        rules_version=f"{target}_{rules_year}",
     )

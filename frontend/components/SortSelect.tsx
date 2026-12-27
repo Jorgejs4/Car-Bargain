@@ -5,9 +5,13 @@ import { Suspense } from "react";
 import { controlClass } from "@/components/ui";
 
 const SORT_OPTIONS = [
-  { value: "margin-desc", label: "Mayor margen en euros" },
+  { value: "net_margin-desc", label: "Mayor margen neto" },
+  { value: "margin-desc", label: "Mayor margen bruto" },
   { value: "roi-desc", label: "Mayor rentabilidad" },
   { value: "total_cost-asc", label: "Menor inversión total" },
+  { value: "price_drop-desc", label: "Mayor bajada de precio" },
+  { value: "days_on_sale-desc", label: "Más tiempo a la venta" },
+  { value: "days_on_sale-asc", label: "Recién publicados" },
   { value: "price-asc", label: "Precio más bajo" },
   { value: "price-desc", label: "Precio más alto" },
   { value: "mileage-asc", label: "Menos kilómetros" },

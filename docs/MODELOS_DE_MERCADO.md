@@ -1,6 +1,7 @@
 # Modelos de mercado: local, europeo e importación
 
-Código: `backend/app/engines/valuation.py`, `import_costs.py` y `repairs.py`.
+Código, en `backend/app/engines/`: `valuation.py`, `import_costs.py`, `registration_taxes.py`,
+`resale_costs.py` y `repairs.py`.
 El resultado se guarda en `listings.market_analysis`.
 
 ## Qué calcula
@@ -24,9 +25,21 @@ Son precios de anuncio. No equivalen a precios de venta cerrada.
 
 El objetivo es comprar en Europa o en España y vender en España. Toda la
 aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
-`Listing.margin`:
+`Listing.net_margin`:
 
-    margen = venta estimada en España - compra - importación
+    margen bruto = venta estimada en España - compra - importación
+    margen neto  = margen bruto - IVA de la reventa - puesta a punto - garantía - venta
+
+- **Oportunidad**: margen neto de al menos `MIN_NET_MARGIN` (500 € por defecto) y nada
+  sospechoso en el anuncio.
+- **IVA**: régimen de bienes usados (REBU, Ley 37/1992, arts. 135 a 139). El 21 % va incluido
+  en la diferencia entre venta y compra; transporte y trámites no la reducen.
+- **Puesta a punto (250 €), reserva de garantía (350 €) y anuncios y cambio de titular
+  (150 €)**: importes orientativos, sin medir. Hay que ajustarlos en `resale_costs.py` con
+  gastos reales.
+- Medido el 27 de diciembre de 2026 con 2.345 anuncios activos: 316 tenían margen bruto
+  positivo; 146 de ellos no llegan a 500 € netos. En los 316, el gasto mediano de reventa es
+  de 1.081 €.
 
 - La venta es **prudente**: el precio que mejora a dos de cada tres coches
   parecidos en España, con las reparaciones descontadas. Exige 8 comparables
@@ -38,8 +51,8 @@ aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
   (40 páginas, 2 modelos por turno, 5 s entre páginas) y guarda un anuncio por
   coche. Un 403 detiene la búsqueda.
 - Un coche que ya está en España no paga importación.
-- `Listing.roi` es el margen entre lo invertido (compra más importación).
-- No incluye los impuestos de la reventa, la garantía ni el tiempo en venta.
+- `Listing.roi` es el margen neto entre lo invertido (compra más importación).
+- No incluye el coste de tener el dinero parado mientras el coche se vende.
 
 ## Anuncios repetidos
 
@@ -51,10 +64,29 @@ difiera más del 10 % (o idéntico si los kilómetros son redondos). Guarda en
 barato. Los demás se conservan, pero no salen en listas ni avisos ni cuentan como
 comparables.
 
+También reconoce el mismo coche anunciado en **varios países**. Ahí es más estricto: precio
+idéntico, mismos kilómetros (1.000 o más y sin redondear a miles), potencia igual y
+combustible compatible. En 5.838 anuncios encontró 5 coches repetidos así. La ficha enlaza
+los otros países.
+
+## Tiempo a la venta y bajadas de precio
+
+- Los días a la venta cuentan desde la fecha de publicación del portal
+  (`listings.published_at`); si no la da, desde la primera vez que se vio.
+- La bajada compara el precio actual con el primero que se vio (`listings.initial_price`),
+  no con el que tuviera antes de que lo encontráramos.
+- Los dos sirven para ordenar y filtrar. No cambian el valor del coche.
+
 ## Qué queda fuera
 
 - Coches con avería, accidente u otro problema grave en el texto del vendedor:
   ni se valoran ni sirven de comparables.
+- Un anuncio que lleva más de 90 días sin verse (`MAX_COMPARABLE_AGE`) tampoco sirve de
+  comparable, aunque siga en el histórico. Medido el 27 de diciembre de 2026: valorar
+  España solo con los anuncios de agosto (casi todos de coches.net) daba un 9,3 % de más;
+  al quitarlos, las oportunidades de la muestra pasan de 69 a 51.
+- El año, la versión, la potencia y el CO₂ son los del propio anuncio, también en la web
+  y en las alertas. El vehículo emparejado solo rellena lo que el anuncio no dice.
 - Anuncios cuya descripción no se ha leído: se valoran, pero nunca se muestran
   con margen de importación.
 - Precios muy inferiores al mercado: se avisa y no cuentan como oportunidad.
@@ -67,7 +99,18 @@ comparables.
 | --- | --- |
 | España | IEDMT estatal por CO₂. Sin dato de CO₂ se usa el tipo máximo |
 | Alemania | Sin impuesto de matriculación; solo tasas |
+| Francia | Malus por CO₂ y por peso del año de matriculación, con la rebaja por antigüedad. Exige CO₂ y, desde 2022, también peso. Los de 2015 a 2020 quedan sin calcular: falta su baremo |
+| Países Bajos | BPM del año de matriculación menos la depreciación por edad. Exige CO₂. Los anteriores a 2015 quedan sin calcular |
+| Italia | IPT y tasas por potencia. Orientativo: las cifras vienen del ACI y de prensa, no de la ley |
 | Resto | Se muestra el valor de mercado, sin margen |
+
+Estos márgenes por país son brutos: el neto solo se calcula para vender en España.
+
+**Reglas de 2027**: son las vigentes el 27 de diciembre de 2026, sin cambios publicados. Hay
+que volver a mirarlas en enero. Los coches matriculados en 2027 quedan sin calcular en Francia
+y Países Bajos hasta añadir su baremo. Al pasar el último año revisado
+(`LAST_REVIEWED_YEAR`) se siguen usando esas reglas y la ficha lo avisa. Fuentes:
+`registration_taxes.py`.
 
 Para añadir un país, crear su entrada en `_RULES` de `import_costs.py` con país
 y año. Transporte, inspección, gestión y reparaciones son importes orientativos:

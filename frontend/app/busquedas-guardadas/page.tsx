@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { deleteSavedSearch, fetchSavedSearches, type SavedSearchItem } from "@/lib/api";
+import { deleteSavedSearch, fetchSavedSearches, setSearchAlerts, type SavedSearchItem } from "@/lib/api";
 import { buttonDanger, buttonPrimary, EmptyState, linkClass, Notice, Page, PageHeader } from "@/components/ui";
 import { RequireSession } from "@/components/RequireSession";
 import { fmtDateTime } from "@/lib/format";
@@ -10,11 +10,8 @@ import { fmtDateTime } from "@/lib/format";
 function searchHref(filters: SavedSearchItem["filters"]): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(filters)) {
-    // Las búsquedas antiguas guardaban el estado; la portada ya solo enseña activos.
-    if (key === "status" || key === "only_bargains") continue;
     if (value !== "" && value !== false && value != null) query.set(key, String(value));
   }
-  if (filters.only_bargains === false) query.set("gangas", "no");
   return query.size ? `/?${query}` : "/";
 }
 
@@ -29,6 +26,7 @@ export default function SavedSearchesPage() {
 function SavedSearches() {
   const [searches, setSearches] = useState<SavedSearchItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState<number | null>(null);
 
   useEffect(() => {
     fetchSavedSearches().then(setSearches).catch(() => setError("No se pudieron cargar las búsquedas. Recarga la página dentro de unos segundos."));
@@ -44,9 +42,25 @@ function SavedSearches() {
     }
   }
 
+  async function toggleAlerts(id: number, notify: boolean) {
+    const show = (value: boolean) =>
+      setSearches((current) => current?.map((item) => (item.id === id ? { ...item, notify: value } : item)) ?? null);
+    setError(null);
+    setSaving(id);
+    show(notify);
+    try {
+      await setSearchAlerts(id, notify);
+    } catch {
+      show(!notify);
+      setError("No se pudieron cambiar los avisos. Inténtalo de nuevo.");
+    } finally {
+      setSaving(null);
+    }
+  }
+
   return (
     <Page width="narrow">
-      <PageHeader title="Búsquedas guardadas">Abre tus filtros habituales sin volver a escribirlos.</PageHeader>
+      <PageHeader title="Búsquedas guardadas">Abre tus filtros habituales y recibe un aviso cuando salga un coche nuevo o cambie un precio.</PageHeader>
       {error && <Notice tone="bad">{error}</Notice>}
       {!searches ? (
         !error && <EmptyState title="Cargando búsquedas…" />
@@ -62,7 +76,11 @@ function SavedSearches() {
                 <h2 className="font-semibold wrap-break-word">{search.name}</h2>
                 <p className="text-sm text-muted">Guardada el {fmtDateTime(search.updated_at)}</p>
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="mr-2 flex min-h-10 items-center gap-3 text-sm">
+                  <input type="checkbox" className="size-5 accent-primary" checked={search.notify} disabled={saving === search.id} aria-label={`Avisarme de «${search.name}»`} onChange={(e) => void toggleAlerts(search.id, e.target.checked)} />
+                  Avisarme
+                </label>
                 <Link href={searchHref(search.filters)} className={buttonPrimary}>Abrir</Link>
                 <button type="button" onClick={() => remove(search.id)} className={buttonDanger}>Eliminar</button>
               </div>

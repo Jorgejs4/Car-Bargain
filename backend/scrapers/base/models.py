@@ -27,6 +27,7 @@ class NormalizedListing(BaseModel):
     transmission: str | None = None
     power_kw: float | None = None
     co2_g_km: float | None = None
+    weight_kg: float | None = None  # en orden de marcha; lo usa el impuesto francés
 
     price: float
     currency: str = "EUR"
@@ -45,5 +46,8 @@ class NormalizedListing(BaseModel):
     # True si los datos provienen de una fuente histórica (p. ej. Wayback Machine),
     # no del scrape en vivo. Los históricos nunca entran en el panel de activos.
     is_historical: bool = False
+
+    # Fecha de publicación según el portal, si la da.
+    published_at: datetime | None = None
 
     scraped_at: datetime

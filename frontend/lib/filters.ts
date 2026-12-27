@@ -13,44 +13,51 @@ function num(value: string | string[] | undefined): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+/** Entero de cero en adelante: la API rechaza los demás en páginas, días, años o kilómetros. */
+function whole(value: string | string[] | undefined): number | undefined {
+  const parsed = num(value);
+  return parsed === undefined ? undefined : Math.max(0, Math.trunc(parsed));
+}
+
 /** Filtros comunes de los listados. Cada página añade los suyos. */
 export function parseFilters(params: SearchParams, defaultSort: string): ListingFilters {
   const [sort_by, sort_order] = (str(params.sort) ?? defaultSort).split("-", 2);
   return {
-    page: num(params.page) ?? 1,
+    page: whole(params.page) || 1,
     brand: str(params.brand),
     model: str(params.model),
     variant: str(params.variant),
-    price_min: num(params.price_min),
-    price_max: num(params.price_max),
-    mileage_min: num(params.mileage_min),
-    mileage_max: num(params.mileage_max),
-    year_min: num(params.year_min),
-    year_max: num(params.year_max),
+    price_min: whole(params.price_min),
+    price_max: whole(params.price_max),
+    mileage_min: whole(params.mileage_min),
+    mileage_max: whole(params.mileage_max),
+    year_min: whole(params.year_min),
+    year_max: whole(params.year_max),
     fuel: str(params.fuel),
     transmission: str(params.transmission),
     seller_type: str(params.seller_type),
     region: str(params.region),
-    min_margin: num(params.min_margin),
+    // En la dirección se llama `min_margin`, como en las búsquedas ya guardadas.
+    min_net_margin: num(params.min_margin),
+    min_days_on_sale: whole(params.min_days_on_sale),
+    price_dropped: params.price_dropped === "true" ? true : undefined,
     needs_review: params.needs_review === "true" ? true : undefined,
     sort_by,
     sort_order: sort_order ?? "desc",
   };
 }
 
-/** Una oportunidad tiene que dejar dinero, aunque el filtro pida menos. */
-export function profitable(minMargin: number | undefined): number {
-  return Math.max(minMargin ?? 1, 1);
-}
-
-/** La portada solo enseña anuncios activos; por defecto, solo oportunidades. */
+/**
+ * La portada solo enseña anuncios activos; por defecto, solo oportunidades.
+ * `backend/app/services/saved_search.py` traduce igual las búsquedas guardadas.
+ */
 export function parseHomeFilters(params: SearchParams): ListingFilters {
   const onlyDeals = params.gangas !== "no";
   return {
-    ...parseFilters(params, "margin-desc"),
+    ...parseFilters(params, "net_margin-desc"),
     status: "ACTIVE",
     only_clean: onlyDeals,
-    ...(onlyDeals ? { min_margin: profitable(num(params.min_margin)) } : {}),
+    only_opportunities: onlyDeals,
   };
 }
 

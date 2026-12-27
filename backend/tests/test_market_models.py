@@ -2,11 +2,23 @@
 
 import math
 from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from app.engines.import_costs import estimate_import, supported_destinations
+from app.engines.import_costs import (
+    estimate_import,
+    rules_outdated,
+    supported_destinations,
+)
 from app.engines.repairs import RepairEstimate, estimate_repairs
-from app.engines.valuation import MarketModels, MarketRow, analyze, score_all
+from app.engines.resale_costs import estimate_resale
+from app.engines.valuation import (
+    MAX_COMPARABLE_AGE,
+    MarketModels,
+    MarketRow,
+    analyze,
+    score_all,
+)
 from app.models import Listing
 
 from tests import helpers
@@ -121,6 +133,7 @@ def test_import_margin_only_where_taxes_are_modelled() -> None:
 
     # 800 transporte + 150 ITV + 100 gestión; CO₂ 115 no paga matriculación.
     assert (spain["country"], spain["total_cost"], spain["margin"]) == ("ES", 13_050, 4_950)
+    # De las matriculaciones de 2018 no hay baremo francés: sin él no se da margen.
     assert (france["country"], france["costs_known"], france["margin"]) == ("FR", False, None)
 
 
@@ -155,9 +168,81 @@ def test_electric_cars_pay_no_registration_tax() -> None:
 
 
 def test_unknown_destination_is_rejected() -> None:
-    assert "FR" not in supported_destinations()
-    with pytest.raises(ValueError, match="FR"):
-        estimate_import(source_country="DE", target_country="FR", price_eur=10_000)
+    assert "BE" not in supported_destinations()
+    with pytest.raises(ValueError, match="BE"):
+        estimate_import(source_country="DE", target_country="BE", price_eur=10_000)
+
+
+def _tax(target: str, today: date, **car) -> float | None:
+    estimate = estimate_import(
+        source_country="ES", target_country=target, price_eur=20_000, today=today, **car
+    )
+    return estimate and estimate.registration_tax
+
+
+@pytest.mark.parametrize(
+    ("car", "expected"),
+    [
+        # Ejemplo de la administración francesa: de 2023, 175 g/km y 26 meses, 5.373 €.
+        ({"year": 2023, "co2_g_km": 175, "weight_kg": 1500}, 7462 * 0.72),
+        ({"year": 2023, "co2_g_km": 175, "weight_kg": 1900}, (7462 + 1000) * 0.72),
+        ({"year": 2023, "co2_g_km": 400, "weight_kg": 2500}, 50_000 * 0.72),  # tope
+        ({"year": 2023, "co2_g_km": 110, "weight_kg": 1500}, 0),
+        ({"year": 2014, "co2_g_km": 250}, 0),
+        ({"year": 2023, "fuel": "electric"}, 0),
+        ({"year": 2023, "co2_g_km": 175}, None),  # falta el peso
+        ({"year": 2023, "weight_kg": 1500}, None),  # falta el CO₂
+        ({"year": 2018, "co2_g_km": 130, "weight_kg": 1500}, None),  # sin baremo leído
+        ({"co2_g_km": 130, "weight_kg": 1500}, None),
+    ],
+)
+def test_french_tax(car, expected) -> None:
+    tax = _tax("FR", date(2026, 2, 15), **car)
+    assert tax == (None if expected is None else pytest.approx(expected, abs=0.01))
+
+
+@pytest.mark.parametrize(
+    ("car", "expected"),
+    [
+        # 2018: 2077 + 32 g x 139 = 6525, la más baja hasta 2020. A los 96 meses queda el 23,5 %.
+        ({"year": 2018, "co2_g_km": 130, "fuel": "petrol"}, 6525 * 0.235),
+        # Diésel: 67 g x 87,38 más en 2018; la de 2019 saldría más cara.
+        ({"year": 2018, "co2_g_km": 130, "fuel": "diesel"}, (6525 + 67 * 87.38) * 0.235),
+        ({"year": 2018}, None),
+        ({"year": 2012, "co2_g_km": 130}, None),
+    ],
+)
+def test_dutch_tax(car, expected) -> None:
+    tax = _tax("NL", date(2026, 12, 27), **car)
+    assert tax == (None if expected is None else pytest.approx(expected, abs=0.01))
+
+
+def test_italian_tax_depends_on_power() -> None:
+    today = date(2026, 12, 27)
+    assert _tax("IT", today, power_kw=50) == pytest.approx(196.05, abs=0.01)
+    assert _tax("IT", today, power_kw=140) == pytest.approx(639.17, abs=0.01)
+    assert _tax("IT", today) is None
+
+
+def test_tax_rules_change_with_the_year() -> None:
+    def version(today: date) -> str:
+        return estimate_import(
+            source_country="DE", target_country="ES", price_eur=10_000, today=today
+        ).rules_version
+
+    assert version(date(2026, 12, 31)) == "ES_2026"
+    assert version(date(2027, 1, 1)) == "ES_2027"
+    # Un año sin revisar usa las últimas reglas y lo avisa.
+    assert version(date(2028, 1, 1)) == "ES_2027"
+    assert [rules_outdated(date(year, 6, 1)) for year in (2027, 2028)] == [False, True]
+
+
+def test_net_margin_pays_vat_preparation_and_warranty() -> None:
+    costs = estimate_resale(sale_price=18_000, purchase_price=12_000)
+    assert costs.vat == pytest.approx(1_041.32)  # 21 % incluido en los 6.000 de diferencia
+    assert costs.total == pytest.approx(1_041.32 + 250 + 350 + 150)
+    # Vendiendo con pérdidas no hay IVA que pagar.
+    assert estimate_resale(sale_price=10_000, purchase_price=12_000).vat == 0
 
 
 def test_repairs_only_count_what_the_seller_declares() -> None:
@@ -192,6 +277,10 @@ def test_score_all_writes_the_analysis(db_session) -> None:
     assert float(german.predicted_price) == pytest.approx(12_000, abs=5)
     assert float(german.predicted_price_es) == pytest.approx(18_000, abs=5)
     assert float(german.cross_border_margin) == pytest.approx(4_950, abs=5)
+    # De los 4.950 € de margen se van 1.041,32 de IVA y 750 en preparar, garantizar y vender.
+    assert float(german.net_margin) == pytest.approx(3_158.68, abs=5)
+    assert german.roi == pytest.approx(3_158.68 / 13_050, abs=1e-3)
+    assert result["opportunities"] == 9
     assert german.market_analysis["cheapest"] == ["DE", "ES"]
     assert db_session.get(Listing, broken.id).predicted_price is None
 
@@ -382,3 +471,68 @@ def test_photo_effect_is_relative_to_the_model() -> None:
     car = _row(1, "ES", 18_000, photo_value=2.1)
     assert analyze(car, MarketModels([car, *cars]))["photo_effect"] == pytest.approx(0.1052, abs=1e-4)
     assert analyze(_row(1, "ES", 18_000), MarketModels(cars))["photo_effect"] is None
+
+
+def test_old_prices_are_not_comparables(db_session) -> None:
+    """Un anuncio que nadie ve desde hace meses no dice a cuánto se vende hoy."""
+    vehicle = helpers.make_vehicle(db_session)
+    now = datetime.now(timezone.utc)
+    ads = []
+    for i in range(10):
+        ad = helpers.make_listing(db_session, vehicle=vehicle, country="ES", text_signals=CLEAN)
+        old = i >= 5
+        ad.last_seen_at = now - (MAX_COMPARABLE_AGE + timedelta(days=1) if old else timedelta(days=30))
+        helpers.make_snapshot(db_session, ad, price=20_000 if old else 15_000 + i, mileage=None)
+        ads.append(ad)
+
+    score_all(db_session)
+    db_session.refresh(ads[0])
+
+    spain = ads[0].market_analysis["markets"]["ES"]
+    assert spain["comparables"] == 4
+    assert spain["value"] < 15_010
+
+
+def _offers(db_session, ads) -> list[Listing]:
+    """Un anuncio por cada (país, precio, km, extra) y los puntúa a todos."""
+    listings = []
+    for country, price, mileage, extra in ads:
+        listing = helpers.make_listing(
+            db_session,
+            vehicle=helpers.make_vehicle(db_session, model="320"),
+            country=country,
+            text_signals=CLEAN,
+        )
+        helpers.make_snapshot(db_session, listing, price=price, mileage=mileage, raw_data=extra)
+        listings.append(listing)
+    score_all(db_session)
+    return listings
+
+
+def test_the_same_car_in_several_countries_is_one_offer(db_session) -> None:
+    belgium, spain, france = _offers(
+        db_session, [(country, 15_000, 44_101, None) for country in ("BE", "ES", "FR")]
+    )
+    # Se enseña el de España, que no paga importación.
+    assert spain.duplicate_of_id is None
+    assert {belgium.duplicate_of_id, france.duplicate_of_id} == {spain.id}
+
+
+@pytest.mark.parametrize(
+    ("price", "mileage", "extra"),
+    [
+        (15_100, 44_101, None),  # otro precio
+        (15_000, 44_102, None),  # otros kilómetros
+        (15_000, 44_101, {"power_kw": 110}),
+        (15_000, 44_101, {"fuel": "petrol"}),
+    ],
+)
+def test_different_cars_abroad_are_not_mixed(db_session, price, mileage, extra) -> None:
+    ads = _offers(db_session, [("DE", 15_000, 44_101, None), ("BE", price, mileage, extra)])
+    assert [ad.duplicate_of_id for ad in ads] == [None, None]
+
+
+@pytest.mark.parametrize("mileage", [10, 44_000])
+def test_round_or_tiny_mileage_abroad_proves_nothing(db_session, mileage) -> None:
+    ads = _offers(db_session, [(country, 15_000, mileage, None) for country in ("DE", "BE")])
+    assert [ad.duplicate_of_id for ad in ads] == [None, None]

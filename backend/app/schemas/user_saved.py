@@ -18,9 +18,14 @@ class SavedSearchCreate(BaseModel):
     filters: dict = Field(default_factory=dict)
 
 
+class SavedSearchUpdate(BaseModel):
+    notify: bool
+
+
 class SavedSearchRead(SavedSearchCreate):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    notify: bool
     created_at: datetime
     updated_at: datetime

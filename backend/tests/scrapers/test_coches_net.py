@@ -4,6 +4,7 @@ from pathlib import Path
 import httpx
 import pytest
 from scrapers.coches_net.mapper import CochesNetMapper
+from scrapers.coches_net.models import commercial_model
 from scrapers.coches_net.parser import CochesNetParser, ParseError
 from scrapers.coches_net.scraper import CochesNetScraper
 
@@ -27,9 +28,9 @@ def mapper() -> CochesNetMapper:
 
 
 def _srp_html_from_state(state: dict) -> str:
-    """Reconstruye el HTML real: `window.__INITIAL_PROPS__ = JSON.parse("...")`."""
-    js_string = json.dumps(state).replace('"', '\\"')
-    return f'<script>window.__INITIAL_PROPS__ = JSON.parse("{js_string}")</script>'
+    """Reconstruye el HTML real: el estado, con un bloque por ruta, como string JS."""
+    payload = json.dumps(json.dumps({"loaderData": {"root": None, "0-1": state}}))
+    return f"<script>window.__staticRouterHydrationData = JSON.parse({payload});</script>"
 
 
 def _listing_record(**overrides) -> dict:
@@ -82,7 +83,7 @@ def test_parser_accepts_empty_results(parser) -> None:
 
 def test_parser_raises_on_blocked_page(parser) -> None:
     blocked = FIXTURE_BLOCKED.read_text(encoding="utf-8")
-    with pytest.raises(ParseError, match="INITIAL_PROPS"):
+    with pytest.raises(ParseError, match="bloqueo"):
         parser.parse(blocked)
 
 
@@ -190,4 +191,84 @@ def test_scraper_propagates_403() -> None:
 
 def test_scraper_build_url_pagination() -> None:
     assert CochesNetScraper._build_url(1) == "https://www.coches.net/segunda-mano/"
-    assert "pg=3" in CochesNetScraper._build_url(3)
+    assert CochesNetScraper._build_url(3) == "https://www.coches.net/segunda-mano/?pg=3"
+    assert (
+        CochesNetScraper._build_url(2, "bmw/serie_3")
+        == "https://www.coches.net/bmw/serie_3/segunda-mano/?pg=2"
+    )
+
+
+def _full_page(first_id: int, size: int = 35) -> str:
+    items = [_listing_record(id=str(first_id + i)) for i in range(size)]
+    return _srp_html_from_state({"initialResults": {"items": items}})
+
+
+def _scraper_with(pages) -> tuple[CochesNetScraper, list[str]]:
+    """Scraper que recibe `pages` en orden; devuelve también las direcciones pedidas."""
+    urls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        page = pages[len(urls) - 1]
+        return page if isinstance(page, httpx.Response) else httpx.Response(200, text=page)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return CochesNetScraper(client=client, delay=0), urls
+
+
+def test_scraper_goes_through_the_pages_of_each_model() -> None:
+    # La segunda página del primer modelo viene a medias: es la última.
+    scraper, urls = _scraper_with([_full_page(0), _full_page(100, 3), httpx.Response(404), _full_page(200, 2)])
+    listings = scraper.run(max_pages=5, models=["audi/a4", "audi/no_existe", "audi/a3"])
+    assert len(listings) == 40
+    assert [url.removeprefix("https://www.coches.net/") for url in urls] == [
+        "audi/a4/segunda-mano/",
+        "audi/a4/segunda-mano/?pg=2",
+        "audi/no_existe/segunda-mano/",
+        "audi/a3/segunda-mano/",
+    ]
+
+
+def test_scraper_never_asks_for_pages_that_robots_forbids() -> None:
+    scraper, urls = _scraper_with([_full_page(i * 100) for i in range(10)])
+    scraper.run(max_pages=10, models=["audi/a4"])
+    assert len(urls) == 6
+
+
+def test_scraper_stops_at_the_first_block_and_keeps_what_it_read() -> None:
+    blocked = FIXTURE_BLOCKED.read_text(encoding="utf-8")
+    scraper, urls = _scraper_with([_full_page(0), blocked])
+    assert len(scraper.run(max_pages=4, models=["audi/a4", "audi/a3"])) == 35
+    assert len(urls) == 2
+
+
+def test_publication_date_is_when_the_ad_was_created(mapper) -> None:
+    listing = mapper.map(
+        _listing_record(creationDate="2026-11-02T10:00:00Z", publicationDate="2026-12-26T10:00:00Z")
+    )
+    assert listing.published_at.date().isoformat() == "2026-11-02"
+
+
+@pytest.mark.parametrize(
+    ("brand", "family", "version", "expected"),
+    [
+        ("BMW", "Serie 3", "320d xDrive Touring", "320"),
+        ("BMW", "Serie 3", "M3 Comp. Touring", "M3"),
+        ("BMW", "Serie 1", "M135i xDrive", "135"),
+        ("BMW", "X3", "xDrive20d", "X3"),
+        ("MERCEDES-BENZ", "Clase C", "C 220 d Estate", "C 220"),
+        ("MERCEDES-BENZ", "Clase C", "C Coupe 250 d", "C 250"),
+        ("MERCEDES-BENZ", "Clase C", "MercedesAMG C 43 4MATIC Estate", "C 43 AMG"),
+        ("MERCEDES-BENZ", "Clase A", "A 200 AMG Line", "A 200"),
+        ("MERCEDES-BENZ", "Clase M", "ML 350 BlueTEC", "ML 350"),
+        ("MINI", "MINI", "COOPER S CABRIO", "Cooper S Cabrio"),
+        ("MINI", "COUNTRYMAN", "Cooper D", "Cooper D Countryman"),
+        ("VOLKSWAGEN", "Golf", "GTI 2.0 TSI", "Golf GTI"),
+        ("VOLKSWAGEN", "Tiguan", "Advance 2.0 TDI", "Tiguan"),
+        ("AUDI", "A4", "40 TDI S line", "A4"),
+        # Sin versión en el título se deja la familia: no se adivina.
+        ("BMW", "Serie 3", "", "Serie 3"),
+    ],
+)
+def test_models_are_named_like_in_the_other_portal(brand, family, version, expected) -> None:
+    assert commercial_model(brand, family, f"{brand} {family} {version}") == expected

@@ -75,7 +75,9 @@ class Notification(Base):
 
     __tablename__ = "notifications"
     __table_args__ = (
-        UniqueConstraint("preference_id", "listing_id", name="uq_notifications_preference_listing"),
+        UniqueConstraint(
+            "preference_id", "listing_id", "event", name="uq_notifications_preference_listing_event"
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -86,6 +88,9 @@ class Notification(Base):
         ForeignKey("listings.id", ondelete="CASCADE"), index=True
     )
 
+    # De qué avisa: "new" (coche nuevo que encaja) o "price:<importe>" (bajada de un
+    # favorito). No se repite el mismo aviso del mismo anuncio.
+    event: Mapped[str] = mapped_column(String(40), nullable=False, default="new", server_default="new")
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     body: Mapped[str | None] = mapped_column(JSONB)  # datos estructurados del deal
 

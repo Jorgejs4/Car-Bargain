@@ -449,3 +449,29 @@ def test_bad_listing_does_not_lose_or_duplicate_the_rest_of_a_large_batch(db_ses
     assert _count(db_session, ListingSnapshot) == 148
     assert _count(db_session, ListingEvent) == 148
     assert _count(db_session, Vehicle) == 1
+
+
+def test_search_page_does_not_erase_the_co2(db_session) -> None:
+    ingest_listings(db_session, [_make_nl(co2_g_km=118.0)])
+    ingest_listings(
+        db_session, [_make_nl(price=11_500.0, scraped_at=datetime.now(timezone.utc) + timedelta(hours=1))]
+    )
+    latest = db_session.scalar(select(ListingSnapshot).order_by(ListingSnapshot.scraped_at.desc()).limit(1))
+    assert (float(latest.price), latest.raw_data["co2_g_km"]) == (11_500.0, 118.0)
+
+
+def test_initial_price_and_detail_data_survive_new_searches(db_session) -> None:
+    published = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    ingest_listings(db_session, [_make_nl(price=12_000, published_at=published)])
+    listing = db_session.scalar(select(Listing))
+    snapshot = db_session.scalar(select(ListingSnapshot))
+    snapshot.raw_data = {**snapshot.raw_data, "weight_kg": 1300.0, "co2_g_km": 120.0}
+    db_session.flush()
+
+    later = datetime.now(timezone.utc) + timedelta(hours=6)
+    ingest_listings(db_session, [_make_nl(price=11_000, scraped_at=later)])
+
+    db_session.refresh(listing)
+    assert (float(listing.initial_price), listing.published_at) == (12_000.0, published)
+    last = db_session.scalar(select(ListingSnapshot).order_by(ListingSnapshot.id.desc()).limit(1))
+    assert (float(last.price), last.raw_data["weight_kg"], last.raw_data["co2_g_km"]) == (11_000.0, 1300.0, 120.0)

@@ -39,8 +39,9 @@ jobs:
             sleep 10
           done
           overall_failed=0
-          for source in autoscout24 coches-net mobile-de; do
-            pages=3
+          for source in autoscout24 coches-net; do
+            # coches.net bloquea tras unas 5 páginas seguidas.
+            pages=4
             # AutoScout24 ya recorre 5 modelos x 8 países por página.
             if [ "$source" = "autoscout24" ]; then pages=1; fi
             response_file=$(mktemp)

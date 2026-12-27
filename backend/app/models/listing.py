@@ -111,6 +111,13 @@ class Listing(Base):
     cross_border_margin: Mapped[float | None] = mapped_column(index=True)
     cross_border_score: Mapped[float | None] = mapped_column()
 
+    # Lo que queda del margen tras IVA, puesta a punto, garantía y venta.
+    net_margin: Mapped[float | None] = mapped_column(index=True)
+
+    # Primer precio visto y fecha de publicación que declara el portal, si la da.
+    initial_price: Mapped[Decimal | None] = mapped_column(Numeric(12, 2))
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     # Fase 7: coste estimado de importación a España y precio total puesto en ES.
     estimated_import_cost: Mapped[float | None] = mapped_column()
     total_cost_es: Mapped[float | None] = mapped_column(index=True)
@@ -126,16 +133,16 @@ class Listing(Base):
 
     @hybrid_property
     def roi(self) -> float | None:
-        """Margen sobre lo invertido (compra e importación, es decir, venta - margen)."""
-        if self.margin is None or self.predicted_price_es is None:
+        """Margen neto sobre lo invertido (compra e importación, es decir, venta - margen)."""
+        if self.net_margin is None or self.margin is None or self.predicted_price_es is None:
             return None
         invested = self.predicted_price_es - self.margin
-        return self.margin / invested if invested > 0 else None
+        return self.net_margin / invested if invested > 0 else None
 
     @roi.inplace.expression
     @classmethod
     def _roi_expression(cls):
-        return cls.margin / func.nullif(cls.predicted_price_es - cls.margin, 0)
+        return cls.net_margin / func.nullif(cls.predicted_price_es - cls.margin, 0)
 
     # Valor en cada país, modelo europeo, países más baratos y margen por destino.
     market_analysis: Mapped[dict | None] = mapped_column(JSONB)

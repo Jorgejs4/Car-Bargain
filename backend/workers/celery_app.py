@@ -63,12 +63,7 @@ celery_app.conf.beat_schedule = {
     "scrape-coches-net": {
         "task": "scrape.coches_net",
         "schedule": crontab(hour=_HOURS, minute=5),
-        "kwargs": {"max_pages": 3, "save_raw_response": _SAVE_RAW},
-    },
-    "scrape-mobile-de": {
-        "task": "scrape.mobile_de",
-        "schedule": crontab(hour=_HOURS, minute=5),
-        "kwargs": {"max_pages": 3, "save_raw_response": _SAVE_RAW},
+        "kwargs": {"save_raw_response": _SAVE_RAW},
     },
     "enrich-pending-text": {
         "task": "text.enrich_pending",
@@ -100,7 +95,6 @@ for _entry in celery_app.conf.beat_schedule.values():
 
 if settings.scraper_scheduler.lower() == "github":
     for _name in (
-        "scrape-mobile-de",
         "scrape-autoscout24",
         "scrape-autoscout24-spain",
         "scrape-coches-net",

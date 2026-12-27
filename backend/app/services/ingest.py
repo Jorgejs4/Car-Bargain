@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 
 _BATCH_SIZE = 100
 
+# Datos que solo trae la ficha en alguno de los portales.
+_READ_IN_DETAIL = ("co2_g_km", "weight_kg", "transmission")
+
 
 def _condition_signals_for(nl: NormalizedListing) -> dict:
     text = " ".join(part for part in (nl.title, nl.description, nl.seller_comment) if part)
@@ -125,6 +128,8 @@ def _upsert_listing(
             first_seen_at=nl.scraped_at,
             last_seen_at=nl.scraped_at,
             is_historical=nl.is_historical,
+            initial_price=_price(nl),
+            published_at=nl.published_at,
             # Los anuncios históricos (Wayback) no son ofertas vivas: nacen REMOVED.
             status=ListingStatus.REMOVED if nl.is_historical else ListingStatus.ACTIVE,
         )
@@ -137,6 +142,8 @@ def _upsert_listing(
     listing.seller_type = nl.seller_type
     listing.country = nl.country
     listing.last_seen_at = nl.scraped_at
+    if listing.published_at is None:
+        listing.published_at = nl.published_at
     if nl.is_historical:
         # Un anuncio que reaparece en un snapshot histórico sigue siendo histórico:
         # nunca vuelve a ACTIVE.
@@ -176,7 +183,7 @@ def _append_snapshot(
 
 
 def _keep_seller_text(nl: NormalizedListing, prev: ListingSnapshot | None) -> NormalizedListing:
-    """Conserva el comentario ya leído en la ficha cuando el listado no lo trae.
+    """Conserva lo ya leído en la ficha (comentario y datos técnicos) cuando el listado no lo trae.
 
     Las páginas de resultados no incluyen la descripción: su ausencia ahí no
     significa que el vendedor la haya borrado.
@@ -186,6 +193,10 @@ def _keep_seller_text(nl: NormalizedListing, prev: ListingSnapshot | None) -> No
         "seller_comment": seller_text(nl.seller_comment)
         or (seller_text(prev.seller_comment) if prev else None),
     }
+    known = (prev.raw_data or {}) if prev else {}
+    for name in _READ_IN_DETAIL:
+        if getattr(nl, name) is None and known.get(name) is not None:
+            updates[name] = known[name]
     return nl.model_copy(update=updates)
 
 
