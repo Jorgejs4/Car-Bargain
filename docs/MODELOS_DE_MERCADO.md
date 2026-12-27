@@ -19,6 +19,14 @@ Su precio se lleva al año, kilometraje, potencia y nota de fotos del coche valo
 falta al menos 3; con 5 o más muy parecidos la confianza es alta. Sin ellos no
 se da valor.
 
+Pesan más los comparables cuya versión se escribe parecida, sobre todo si comparten palabras
+poco comunes en ese modelo. Así un acabado básico no se valora con los caros, ni una
+generación con la siguiente, sin listas escritas a mano. Medido el 27 de diciembre de 2026
+con coches ocultos y cinco repartos: en los modelos no usados para ajustarlo, el error
+mediano en España baja del 6,0 % al 5,8 %; en los años de cambio de generación del Audi Q5,
+Volvo XC60 y BMW X3, del 7,1 % al 6,5 %. En los demás países no cambia. Se probó antes a aprender el salto de precio de cada año y no mejoraba: en
+los años de cambio conviven las dos generaciones.
+
 Son precios de anuncio. No equivalen a precios de venta cerrada.
 
 ## Margen de la compraventa
@@ -75,7 +83,8 @@ ciudades: en diciembre de 2026 eran 399 de 799 anuncios de Audi A3 en España. E
 motor los reconoce por marca, modelo, país, año y kilómetros, con un precio que no
 difiera más del 10 % (o idéntico si los kilómetros son redondos). Guarda en
 `listings.duplicate_of_id` el anuncio que representa al coche: el activo más
-barato. Los demás se conservan, pero no salen en listas ni avisos ni cuentan como
+barato. Los coches a estrenar no se distinguen por los kilómetros: con la misma versión,
+potencia y precio en el mismo país cuentan una vez. Los demás se conservan, pero no salen en listas ni avisos ni cuentan como
 comparables.
 
 También reconoce el mismo coche anunciado en **varios países**. Ahí es más estricto: precio

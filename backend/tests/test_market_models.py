@@ -554,3 +554,31 @@ def test_filler_prices_are_not_comparables() -> None:
 
     assert models.local(market[0])["ES"].comparables == 7
     assert "suspicious_price" in analyze(filler, models)["warnings"]
+
+
+def test_cars_written_like_this_one_weigh_more() -> None:
+    old = [_row(i, "ES", 20_000 + i, km=None, version="50 TFSIe Advanced") for i in range(1, 7)]
+    new = [_row(i, "ES", 30_000 + i, km=None, version="e-hybrid Black line") for i in range(11, 20)]
+    models = MarketModels([*old, *new])
+
+    # Hay más de la generación nueva, pero la vieja se valora con las suyas.
+    assert models.local(old[0])["ES"].value < 21_000
+    assert models.local(new[0])["ES"].value > 30_000
+
+
+@pytest.mark.parametrize(
+    ("second", "repeated"),
+    [
+        ({}, True),
+        ({"km": None}, True),
+        ({"price": 41_000}, False),
+        ({"version": "Life 1.5"}, False),
+        ({"country": "DE"}, False),
+        ({"km": 5_000}, False),
+    ],
+)
+def test_identical_brand_new_cars_count_once(second, repeated) -> None:
+    first = _row(1, "ES", 40_000, km=1, version="R-Line 1.5")
+    other = MarketRow(**{**{f: getattr(first, f) for f in first.__slots__}, "listing_id": 2, **second})
+
+    assert find_duplicates([first, other]) == ({2: 1} if repeated else {})
