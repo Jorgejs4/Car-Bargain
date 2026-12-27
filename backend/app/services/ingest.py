@@ -15,15 +15,17 @@ cuesta unos 90 ms. Si un bloque falla se divide hasta aislar el anuncio culpable
 El commit lo decide el llamador (task Celery / script); aquí solo se flushea.
 """
 
+import hashlib
 import logging
 from dataclasses import dataclass, field, fields
+from datetime import datetime
 from decimal import Decimal
 
 from scrapers.base.condition import extract_condition_signals, languages_for_country
 from scrapers.base.detail import seller_text
 from scrapers.base.models import NormalizedListing
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy import literal_column, select
+from sqlalchemy.orm import Session, defer
 
 from app.models import (
     Listing,
@@ -75,11 +77,40 @@ class IngestResult:
 
 
 @dataclass
+class _Seen:
+    """Lo último que se guardó de un anuncio, sin lo que pesa: el plan gratuito de Neon
+    limita el tráfico y las direcciones de las fotos eran más de la mitad."""
+
+    scraped_at: datetime
+    price: Decimal | None
+    mileage: int | None
+    title: str | None
+    description: str | None
+    seller_comment: str | None
+    raw_data: dict | None  # sin `image_urls`
+    images: str  # huella de las direcciones de las fotos
+
+
+def _images_key(urls: list[str]) -> str:
+    return hashlib.md5("\n".join(sorted(set(urls))).encode(), usedforsecurity=False).hexdigest()
+
+
+# La misma huella, calculada en la base de datos ("C" ordena como Python).
+_IMAGES_KEY_SQL = """md5(coalesce((
+    select string_agg(distinct url collate "C", E'\\n' order by url collate "C")
+    from jsonb_array_elements_text(
+        case jsonb_typeof(listing_snapshots.raw_data->'image_urls')
+        when 'array' then listing_snapshots.raw_data->'image_urls' else '[]' end
+    ) url
+), ''))"""
+
+
+@dataclass
 class _Known:
     """Lo que ya hay en la base de datos sobre los anuncios de un bloque."""
 
     listings: dict[tuple[str, str], Listing]
-    snapshots: dict[int, ListingSnapshot]  # el último de cada listing
+    snapshots: dict[int, _Seen]  # el último de cada listing
     matches: dict[int, VehicleMatch]
 
 
@@ -90,15 +121,27 @@ def _load_known(session: Session, batch: list[NormalizedListing]) -> _Known:
     listings: dict[tuple[str, str], Listing] = {}
     for source, source_ids in ids_by_source.items():
         for listing in session.scalars(
-            select(Listing).where(Listing.source == source, Listing.source_listing_id.in_(source_ids))
+            select(Listing)
+            .where(Listing.source == source, Listing.source_listing_id.in_(source_ids))
+            .options(defer(Listing.market_analysis))
         ):
             listings[(listing.source, listing.source_listing_id)] = listing
     if not listings:
         return _Known(listings, {}, {})
 
     listing_ids = [listing.id for listing in listings.values()]
-    snapshots = session.scalars(
-        select(ListingSnapshot)
+    snapshots = session.execute(
+        select(
+            ListingSnapshot.listing_id,
+            ListingSnapshot.scraped_at,
+            ListingSnapshot.price,
+            ListingSnapshot.mileage,
+            ListingSnapshot.title,
+            ListingSnapshot.description,
+            ListingSnapshot.seller_comment,
+            ListingSnapshot.raw_data.op("-")("image_urls").label("raw_data"),
+            literal_column(_IMAGES_KEY_SQL).label("images"),
+        )
         .where(ListingSnapshot.listing_id.in_(listing_ids))
         .distinct(ListingSnapshot.listing_id)
         .order_by(
@@ -108,7 +151,7 @@ def _load_known(session: Session, batch: list[NormalizedListing]) -> _Known:
     matches = session.scalars(select(VehicleMatch).where(VehicleMatch.listing_id.in_(listing_ids)))
     return _Known(
         listings,
-        {snapshot.listing_id: snapshot for snapshot in snapshots},
+        {row.listing_id: _Seen(*row[1:]) for row in snapshots},
         {match.listing_id: match for match in matches},
     )
 
@@ -166,7 +209,9 @@ def _price(nl: NormalizedListing) -> Decimal:
 
 def _append_snapshot(
     session: Session, listing: Listing, nl: NormalizedListing, known: _Known
-) -> ListingSnapshot:
+) -> dict:
+    signals = _condition_signals_for(nl)
+    raw_data = nl.model_dump(mode="json")
     snapshot = ListingSnapshot(
         listing_id=listing.id,
         scraped_at=nl.scraped_at,
@@ -178,17 +223,26 @@ def _append_snapshot(
         seller_comment=nl.seller_comment,
         seller_type=nl.seller_type,
         location=nl.city,
-        condition_signals=_condition_signals_for(nl),
-        raw_data=nl.model_dump(mode="json"),
+        condition_signals=signals,
+        raw_data=raw_data,
     )
     session.add(snapshot)
     latest = known.snapshots.get(listing.id)
     if latest is None or snapshot.scraped_at >= latest.scraped_at:
-        known.snapshots[listing.id] = snapshot
-    return snapshot
+        known.snapshots[listing.id] = _Seen(
+            snapshot.scraped_at,
+            snapshot.price,
+            nl.mileage,
+            nl.title,
+            nl.description,
+            nl.seller_comment,
+            raw_data,
+            _images_key(nl.image_urls),
+        )
+    return signals
 
 
-def _keep_seller_text(nl: NormalizedListing, prev: ListingSnapshot | None) -> NormalizedListing:
+def _keep_seller_text(nl: NormalizedListing, prev: _Seen | None) -> NormalizedListing:
     """Conserva lo ya leído en la ficha (comentario y datos técnicos) cuando el listado no lo trae.
 
     Las páginas de resultados no incluyen la descripción: su ausencia ahí no
@@ -206,7 +260,7 @@ def _keep_seller_text(nl: NormalizedListing, prev: ListingSnapshot | None) -> No
     return nl.model_copy(update=updates)
 
 
-def _snapshot_needed(prev: ListingSnapshot | None, nl: NormalizedListing) -> bool:
+def _snapshot_needed(prev: _Seen | None, nl: NormalizedListing) -> bool:
     if prev is None or nl.is_historical:
         return True
     return (
@@ -217,14 +271,14 @@ def _snapshot_needed(prev: ListingSnapshot | None, nl: NormalizedListing) -> boo
         or prev.seller_comment != nl.seller_comment
         or _image_urls_changed(prev, nl)
         or financed_price(prev.raw_data) != nl.financed_price
-        # Dato que antes no se reconocía y el modelo de precios necesita.
-        or bool(nl.fuel and not (prev.raw_data or {}).get("fuel"))
+        # Dato que antes no se reconocía bien y el modelo de precios necesita.
+        or bool(nl.fuel and nl.fuel != (prev.raw_data or {}).get("fuel"))
     )
 
 
 def _detail_outdated(
     listing: Listing,
-    prev: ListingSnapshot,
+    prev: _Seen,
     nl: NormalizedListing,
     prev_status: ListingStatus | None,
 ) -> bool:
@@ -240,19 +294,16 @@ def _detail_outdated(
     return known is not None and known != listed_price(nl.price, {"financed_price": nl.financed_price})
 
 
-def _image_urls_changed(prev_snapshot: ListingSnapshot | None, nl: NormalizedListing) -> bool:
+def _image_urls_changed(prev: _Seen | None, nl: NormalizedListing) -> bool:
     """True si la lista de imágenes del snapshot previo difiere de la actual."""
-    if prev_snapshot is None:
-        return False
-    prev_urls = set((prev_snapshot.raw_data or {}).get("image_urls") or [])
-    return set(nl.image_urls) != prev_urls
+    return prev is not None and prev.images != _images_key(nl.image_urls)
 
 
 def _emit_events(
     session: Session,
     listing: Listing,
     nl: NormalizedListing,
-    prev_snapshot: ListingSnapshot | None,
+    prev_snapshot: _Seen | None,
     *,
     created: bool,
     prev_status: ListingStatus | None,
@@ -378,12 +429,12 @@ def _ingest_batch(
             if _detail_outdated(listing, prev_snapshot, nl, prev_status):
                 listing.text_signals = {**listing.text_signals, "detail_outdated": True}
         if _snapshot_needed(prev_snapshot, nl):
-            snapshot = _append_snapshot(session, listing, nl, known)
+            signals = _append_snapshot(session, listing, nl, known)
             totals.snapshots_appended += 1
             # El análisis de la ficha (texto completo y estado declarado) es mejor
             # que el del listado: no se degrada en cada pasada del scraper.
             if not (listing.text_signals or {}).get("detail_fetched"):
-                listing.text_signals = snapshot.condition_signals
+                listing.text_signals = signals
         events = _emit_events(
             session, listing, nl, prev_snapshot, created=created, prev_status=prev_status
         )

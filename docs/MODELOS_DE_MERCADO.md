@@ -24,8 +24,12 @@ poco comunes en ese modelo. Así un acabado básico no se valora con los caros, 
 generación con la siguiente, sin listas escritas a mano. Medido el 27 de diciembre de 2026
 con coches ocultos y cinco repartos: en los modelos no usados para ajustarlo, el error
 mediano en España baja del 6,0 % al 5,8 %; en los años de cambio de generación del Audi Q5,
-Volvo XC60 y BMW X3, del 7,1 % al 6,5 %. En los demás países no cambia. Se probó antes a aprender el salto de precio de cada año y no mejoraba: en
-los años de cambio conviven las dos generaciones.
+Volvo XC60 y BMW X3, del 7,1 % al 6,5 %. En los demás países no cambia. Se probó
+antes a aprender el salto de precio de cada año y no mejoraba: en los años de cambio conviven las dos generaciones.
+
+Los portales mezclan híbridos ligeros y enchufables. `scrapers/base/fuel.py` separa los
+enchufables por su nombre comercial («TFSI-e», «xDrive30e», «Recharge»...). Se probó a deducir
+el combustible de los anuncios parecidos y se equivocaba: tomaba algún 1.4 TSI por diésel.
 
 Son precios de anuncio. No equivalen a precios de venta cerrada.
 
@@ -51,13 +55,21 @@ aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
 
 - La venta es **prudente**: el precio que mejora a dos de cada tres coches
   parecidos en España, con las reparaciones descontadas. Exige 8 comparables
-  (`MIN_SALE_COMPARABLES`); con menos, no hay margen.
+  (`MIN_SALE_COMPARABLES`), 4 de ellos muy parecidos en año y potencia, y que la mitad
+  central de sus precios, ya ajustados, no ocupe más del 25 % del valor. Si no, no hay margen.
+- Las dos últimas condiciones, medidas el 27 de diciembre de 2026 con coches ocultos: las
+  valoraciones que fallan más de un 20 % en España bajan del 7,5 % al 5,9 % y el error mediano,
+  del 5,5 % al 5,25 %. A cambio, un 6 % de los coches se queda sin precio de venta.
 - Motivo (diciembre de 2026, 386 Audi A3 españoles): con menos de 8 comparables
   y la mediana, el margen anunciado era casi el doble del real. Al ordenar por
   margen suben los coches más sobrevalorados, no los mejores.
 - Para reunir comparables, `scrape.autoscout24_spain` busca a fondo en España
-  (40 páginas, 2 modelos por turno, 5 s entre páginas) y guarda un anuncio por
-  coche. Un 403 detiene la búsqueda.
+  (40 páginas, 3 modelos por turno, 5 s entre páginas) y guarda un anuncio por
+  coche. Aparte busca los años con menos de 30 coches, empezando por los más anunciados
+  fuera. Un 403 detiene la búsqueda.
+- Por qué más coches: valorando los mismos 1.081 coches con el 10 %, el 35 % y el 100 % de
+  los anuncios, el error mediano es del 6,4 %, 5,4 % y 5,0 %, y los que consiguen precio de
+  venta pasan del 45 % al 85 % y al 96 %.
 - Un coche que ya está en España no paga importación.
 - `Listing.roi` es el margen neto entre lo invertido (compra más importación).
 - No incluye el coste de tener el dinero parado mientras el coche se vende.

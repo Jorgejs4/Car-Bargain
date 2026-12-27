@@ -18,6 +18,7 @@ import re
 from datetime import datetime, timezone
 
 from scrapers.base.detail import extract_record_description, seller_type, unescape
+from scrapers.base.fuel import refine_fuel
 from scrapers.base.interfaces import BaseMapper
 from scrapers.base.models import NormalizedListing
 
@@ -42,11 +43,6 @@ _FUEL_MAP = {
     "hidrógeno": "hydrogen",
     "hidrogeno": "hydrogen",
 }
-
-# "300 e", "530e", "GTE"... se venden muy por encima de un híbrido ligero.
-_PLUG_IN_RE = re.compile(
-    r"\b(?:plug[- ]?in|phev|e-?hybrid|gte|tfsi ?e|enchufable|\d{2,3} ?d?e)\b", re.IGNORECASE
-)
 
 _TRANSMISSION_MAP = {
     "manual": "manual",
@@ -120,8 +116,7 @@ def _detail_value(vehicle_details, aria_path: tuple[str, ...]) -> str | None:
 
 
 def _fuel(raw_fuel: str | None, title: str) -> str | None:
-    fuel = _lookup(raw_fuel, _FUEL_MAP)
-    return "plug-in-hybrid" if fuel == "hybrid" and _PLUG_IN_RE.search(title) else fuel
+    return refine_fuel(_lookup(raw_fuel, _FUEL_MAP), title)
 
 
 class AutoScout24Mapper(BaseMapper):

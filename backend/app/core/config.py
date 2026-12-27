@@ -56,13 +56,18 @@ class Settings(BaseSettings):
         "ford/focus",
         "volkswagen/polo",
     ]
-    # Modelos por ejecución: 5 modelos x 8 países = 40 páginas, unos 4 minutos.
+    # Por turno: 5 modelos x 8 países x 2 páginas, unos 9 minutos.
     scraper_models_per_run: int = 5
+    scraper_pages: int = 2
     # España es donde se vende, así que su precio necesita muchos más anuncios.
-    # 2 modelos x 40 páginas por turno: unos 9 minutos, y la lista entera en dos
-    # días y medio, antes de que un anuncio no visto caduque (7 días).
-    scraper_spain_models_per_run: int = 2
+    # 3 modelos x (40 páginas + los años flojos) por turno: unos 20 minutos, y la lista
+    # entera en dos días, antes de que un anuncio no visto caduque (7 días).
+    scraper_spain_models_per_run: int = 3
     scraper_spain_pages: int = 40
+    # Un año de matriculación con menos coches que estos en España se busca aparte. Con más
+    # de 30 comparables el error de la valoración apenas baja.
+    scraper_spain_min_per_year: int = 30
+    scraper_spain_max_years: int = 12
 
     # coches.net: familias ("marca/familia", como en su dirección). Bloquea al pedir más
     # de unas 5 páginas seguidas: se va despacio, y la lista entera tarda cinco días.
@@ -118,7 +123,7 @@ class Settings(BaseSettings):
     status_thresholds_json: str | None = None
 
     # TTL del lock Redis anti-solapamiento del scraper (en segundos).
-    scraper_lock_ttl_seconds: int = 840
+    scraper_lock_ttl_seconds: int = 3600
 
     # Detección de daños visuales (CV, Fase 3).
     cv_enabled: bool = True
@@ -129,6 +134,9 @@ class Settings(BaseSettings):
     # Por debajo de 0,5 el detector de carrocería ya da la foto por sana.
     exterior_damage_prob_min: float = 0.5
     interior_damage_prob_min: float = 0.65
+    # Anuncios por turno, hora y media en el servidor. Con más, la base de datos no llega a
+    # dormirse y se agotan las 100 horas al mes del plan gratuito.
+    cv_listings_per_run: int = 600
     # Fotos analizadas por anuncio: bastan para ver exterior e interior.
     cv_max_images: int = 16
     # Penalización de riesgo cuando el texto dice "sin accidentes" pero la foto muestra daño.

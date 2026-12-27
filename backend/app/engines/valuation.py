@@ -34,7 +34,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from statistics import median
 
-from sqlalchemy import Text, cast, func, select, update
+from scrapers.base.fuel import refine_fuel
+from sqlalchemy import Text, case, cast, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -53,7 +54,7 @@ from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v6"
+MODEL_VERSION = "market-v7"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -74,6 +75,10 @@ _HIGH_CONFIDENCE_COMPARABLES = 5
 # Audi A3 españoles, el margen calculado así coincide con el real.
 MIN_SALE_COMPARABLES = 8
 _SALE_QUANTILE = 1 / 3
+# Y que se pueda uno fiar de ellos: varios muy parecidos (año y potencia) y precios que
+# no discrepen. La mitad central, ya ajustada, no puede ocupar más de un 25 % del valor.
+_MIN_CLOSE_FOR_SALE = 4
+_MAX_SALE_SPREAD = 0.25
 
 # Ajustados sobre la mitad de 3.546 anuncios reales (agosto de 2026) y
 # comprobados sobre la otra mitad.
@@ -120,7 +125,6 @@ class MarketRow:
     clean: bool = False
     repair: RepairEstimate = field(default_factory=RepairEstimate)
     active: bool = True
-    recent: bool = True  # visto hace poco: su precio todavía dice algo del mercado
     photo_value: float | None = None  # nota de las fotos, en logaritmo del precio
     financed_price: float | None = None  # el publicado, si `price` es el de contado
     version: str | None = None  # como la escribe el anuncio: "S line 35 TDI"
@@ -136,7 +140,7 @@ class Valuation:
     comparables: int
     confidence: str
     countries: int = 1
-    sale_value: float | None = None  # precio para competir; None si faltan comparables
+    sale_value: float | None = None  # precio para competir; None si no es fiable
 
     def as_dict(self) -> dict:
         return {
@@ -312,7 +316,7 @@ class MarketModels:
         self._pool: dict[tuple[str, str], list[MarketRow]] = defaultdict(list)
         self.duplicates = find_duplicates(rows)
         for row in rows:
-            if not row.recent or row.has_problem or row.auction or row.price < _MIN_REAL_PRICE or not row.year:
+            if row.has_problem or row.auction or row.price < _MIN_REAL_PRICE or not row.year:
                 continue
             if row.listing_id not in self.duplicates:
                 self._pool[row.brand, row.model].append(row)
@@ -360,16 +364,19 @@ class MarketModels:
                 for other, version_weight in zip(comps, version_weights, strict=True)
             ]
             high = strict and len(comps) >= _HIGH_CONFIDENCE_COMPARABLES
+            value = _weighted_quantile(prices)
+            spread = _weighted_quantile(prices, 0.75) - _weighted_quantile(prices, 0.25)
+            can_sell = (
+                len(comps) >= MIN_SALE_COMPARABLES
+                and len(close) >= _MIN_CLOSE_FOR_SALE
+                and spread <= _MAX_SALE_SPREAD * value
+            )
             return Valuation(
-                value=_weighted_quantile(prices),
+                value=value,
                 comparables=len(comps),
                 confidence=CONFIDENCE_HIGH if high else CONFIDENCE_MEDIUM,
                 countries=len(by_country),
-                sale_value=(
-                    _weighted_quantile(prices, _SALE_QUANTILE)
-                    if len(comps) >= MIN_SALE_COMPARABLES
-                    else None
-                ),
+                sale_value=_weighted_quantile(prices, _SALE_QUANTILE) if can_sell else None,
             )
         return None
 
@@ -484,17 +491,10 @@ _AUCTION_PATTERN = r"\m(auction|veiling|subasta|asta|ench[eè]res?|versteigerung
 _OWN_FIELDS = ("year", "fuel", "transmission", "power_kw", "co2_g_km")
 
 
-def _photo_value(photo_signals: dict | None) -> float | None:
-    """Solo valen notas de la versión actual: las de otra no son comparables."""
-    signals = photo_signals or {}
-    return signals.get("value") if signals.get("value_version") == PHOTO_VALUE_VERSION else None
-
-
 def fetch_market_rows(session: Session) -> list[MarketRow]:
     """Anuncios vivos con su último precio, en una sola consulta.
 
-    Solo pide las columnas que usa el modelo. La versión anterior descargaba
-    dos registros completos (con su JSON) por anuncio en cada ejecución.
+    Solo pide los datos que usa el modelo: el plan gratuito de Neon limita el tráfico.
     """
     raw = ListingSnapshot.raw_data
     latest = (
@@ -514,15 +514,19 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
         )
         .subquery()
     )
-    text = Listing.text_signals
+    text, photos = Listing.text_signals, Listing.photo_signals
+    oldest = datetime.now(timezone.utc) - MAX_COMPARABLE_AGE
     query = (
         select(
             Listing.id,
             Listing.country,
             Listing.status,
-            Listing.last_seen_at,
             Listing.needs_review,
-            Listing.photo_signals,
+            photos["has_visible_damage"].astext.label("damage"),
+            # Solo valen notas de la versión actual: las de otra no son comparables.
+            case((photos["value_version"].astext == PHOTO_VALUE_VERSION, photos["value"].astext)).label(
+                "photo_value"
+            ),
             text["has_problem"].astext.label("has_problem"),
             text["deal_eligible"].astext.label("deal_eligible"),
             text["cosmetic_types"].label("cosmetic_types"),
@@ -547,10 +551,10 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             Listing.status.in_([ListingStatus.ACTIVE, ListingStatus.STALE]),
             Listing.is_historical.is_(False),
             latest.c.price.is_not(None),
+            or_(Listing.last_seen_at.is_(None), Listing.last_seen_at >= oldest),
         )
     )
     rows = []
-    oldest = datetime.now(timezone.utc) - MAX_COMPARABLE_AGE
     for r in session.execute(query):
         identity = normalize_identity(brand=r.brand, model=r.model)
         rows.append(
@@ -562,7 +566,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                 model=identity["model"] or "",
                 year=int(r.year or 0),
                 km=r.mileage,
-                fuel=r.fuel,
+                fuel=refine_fuel(r.fuel, r.version),
                 transmission=r.transmission,
                 power_kw=float(r.power_kw) if r.power_kw else None,
                 co2_g_km=float(r.co2_g_km) if r.co2_g_km else None,
@@ -570,12 +574,13 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                 has_problem=r.has_problem == "true",
                 auction=bool(r.auction),
                 clean=is_clean_deal(
-                    {"deal_eligible": r.deal_eligible == "true"}, r.photo_signals, r.needs_review
+                    {"deal_eligible": r.deal_eligible == "true"},
+                    {"has_visible_damage": r.damage == "true"},
+                    r.needs_review,
                 ),
                 repair=estimate_repairs(r.cosmetic_types),
                 active=r.status == ListingStatus.ACTIVE,
-                recent=r.last_seen_at is None or r.last_seen_at >= oldest,
-                photo_value=_photo_value(r.photo_signals),
+                photo_value=float(r.photo_value) if r.photo_value else None,
                 financed_price=float(r.financed_price) if r.financed_price else None,
                 version=r.version,
             )

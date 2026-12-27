@@ -796,3 +796,31 @@ def test_return_free_memory_works_on_this_system() -> None:
     from workers.memory import return_free_memory
 
     return_free_memory()
+
+
+def test_sparse_years_put_first_those_advertised_abroad(monkeypatch) -> None:
+    from datetime import datetime, timezone
+
+    from app.db.session import SessionLocal
+    from app.services.ingest import ingest_listings
+    from scrapers.base.models import NormalizedListing
+    from workers import tasks
+
+    ads = [(2020, "ES", 3), (2012, "ES", 1), (2016, "DE", 2), (2012, "DE", 1)]
+    listings = [
+        NormalizedListing(
+            source="autoscout24", source_listing_id=f"{year}{country}{i}", url="https://x/1",
+            title="Mercedes A 180", brand="Mercedes-Benz", model="A 180", year=year,
+            mileage=50_000 + 777 * i, price=15_000, country=country,
+            scraped_at=datetime.now(timezone.utc),
+        )
+        for year, country, n in ads
+        for i in range(n)
+    ]
+    monkeypatch.setattr(tasks.settings, "scraper_spain_min_per_year", 3)
+    with SessionLocal() as db:
+        ingest_listings(db, listings)
+        years = tasks.sparse_years(db, ["mercedes-benz/a-180", "audi/a3"])
+        db.rollback()
+
+    assert years == {"mercedes-benz/a-180": [2016, 2012], "audi/a3": []}

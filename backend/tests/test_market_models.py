@@ -582,3 +582,18 @@ def test_identical_brand_new_cars_count_once(second, repeated) -> None:
     other = MarketRow(**{**{f: getattr(first, f) for f in first.__slots__}, "listing_id": 2, **second})
 
     assert find_duplicates([first, other]) == ({2: 1} if repeated else {})
+
+
+def test_sale_price_needs_close_comparables_that_agree() -> None:
+    car = _row(1, "ES", 15_000)
+    steady = _market("ES", 18_000, 10, 8)
+    assert MarketModels([car, *steady]).local(car)["ES"].sale_value == 18_000
+
+    # Casi todos de tres años antes: hay ocho, pero solo tres muy parecidos.
+    old = [_row(i, "ES", 14_500 + i, km=None, year=2015) for i in range(20, 25)]
+    few = MarketModels([car, *_market("ES", 18_000, 10, 3), *old]).local(car)["ES"]
+    assert few.sale_value is None and few.value
+
+    # La mitad pide el doble que la otra: mezcla coches distintos.
+    apart = MarketModels([car, *_market("ES", 12_000, 10, 4), *_market("ES", 24_000, 20, 4)])
+    assert apart.local(car)["ES"].sale_value is None

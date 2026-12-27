@@ -42,6 +42,8 @@ EU_COUNTRIES: list[tuple[str, str]] = [
 ]
 
 _COUNTRY_DELAY_SECONDS = 5.0
+_PAGE_SIZE = 20
+_YEAR_PAGES = 2
 
 _DEFAULT_HEADERS = {
     "User-Agent": (
@@ -90,7 +92,9 @@ class AutoScout24Scraper(BaseScraper):
         self._country_delay = country_delay
 
     @staticmethod
-    def _build_url(page: int, country: str = "E", model: str | None = None) -> str:
+    def _build_url(
+        page: int, country: str = "E", model: str | None = None, year: int | None = None
+    ) -> str:
         params = {
             "atype": "C",
             "cy": country,
@@ -100,6 +104,8 @@ class AutoScout24Scraper(BaseScraper):
             return f"{SEARCH_URL}?{urllib.parse.urlencode(params)}"
         # Lo más nuevo primero, y sin los coches que el portal ya marca dañados.
         params |= {"sort": "age", "desc": "1", "damaged_listing": "exclude"}
+        if year is not None:
+            params |= {"fregfrom": str(year), "fregto": str(year)}
         return f"{SEARCH_URL}/{urllib.parse.quote(model)}?{urllib.parse.urlencode(params)}"
 
     def _fetch(self, url: str) -> str:
@@ -118,6 +124,7 @@ class AutoScout24Scraper(BaseScraper):
         on_page: Callable[[int, str], None] | None = None,
         country_codes: list[str] | None = None,
         models: list[str] | None = None,
+        years: dict[str, list[int]] | None = None,
     ) -> list[NormalizedListing]:
         """Scrapea `max_pages` por cada país indicado.
 
@@ -125,6 +132,8 @@ class AutoScout24Scraper(BaseScraper):
           Pasar `None` para todos los países de la UE.
         - `models`: modelos a buscar ("volkswagen/golf"); sin ellos, los anuncios
           generales de cada país.
+        - `years`: por modelo, años de matriculación que además se buscan aparte (unos
+          40 anuncios de cada uno).
         - `on_page(page, html)`: se invoca con el raw de cada página.
         - Entre páginas y entre búsquedas se espera `country_delay` segundos. Un 403 detiene la
           ejecución: insistir tras un bloqueo solo lo alarga.
@@ -135,17 +144,22 @@ class AutoScout24Scraper(BaseScraper):
             country_codes = [c for c, _ in EU_COUNTRIES]
 
         listings: list[NormalizedListing] = []
-        searches = [(model, cy) for model in models or [None] for cy in country_codes]
+        searches = [
+            (model, cy, year)
+            for model in models or [None]
+            for cy in country_codes
+            for year in (None, *(years or {}).get(model, []))
+        ]
         single_search = len(searches) == 1
-        for i, (model, cy) in enumerate(searches):
+        for i, (model, cy, year) in enumerate(searches):
             if i > 0:
                 time.sleep(self._country_delay)
 
             try:
-                for page in range(1, max_pages + 1):
+                for page in range(1, (_YEAR_PAGES if year else max_pages) + 1):
                     if page > 1:
                         time.sleep(self._country_delay)
-                    html = self._fetch(self._build_url(page, cy, model))
+                    html = self._fetch(self._build_url(page, cy, model, year))
                     if on_page is not None:
                         on_page(page, html)
                     records = self.parser.parse(html)
@@ -163,13 +177,16 @@ class AutoScout24Scraper(BaseScraper):
                                 exc,
                             )
                     logger.info(
-                        "autoscout24 %s cy=%s p=%d → %d anuncios (mapeados: %d)",
+                        "autoscout24 %s cy=%s año=%s p=%d → %d anuncios (mapeados: %d)",
                         model or "general",
                         cy,
+                        year or "todos",
                         page,
                         len(records),
                         mapped,
                     )
+                    if year and len(records) < _PAGE_SIZE:
+                        break  # era la última
             except AutoScout24BlockedError:
                 if not listings:
                     raise
