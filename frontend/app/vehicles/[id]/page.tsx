@@ -53,7 +53,10 @@ export default async function VehiclePage({ params }: Props) {
                         <span className="block text-sm text-muted">{sourceLabel(listing.source)}, {fmtKm(listing.mileage)}</span>
                       </span>
                       {listing.status !== "ACTIVE" && <StatusBadge status={listing.status} />}
-                      <span className="shrink-0 font-semibold tabular-nums">{fmtMoney(listing.price, listing.currency)}</span>
+                      <span className="shrink-0 text-right tabular-nums">
+                        <span className="block font-semibold">{fmtMoney(listing.price, listing.currency)}{listing.financed_price != null && " al contado"}</span>
+                        {listing.financed_price != null && <span className="block text-sm text-muted">{fmtMoney(listing.financed_price, listing.currency)} financiado</span>}
+                      </span>
                     </Link>
                   </li>
                 ))}
