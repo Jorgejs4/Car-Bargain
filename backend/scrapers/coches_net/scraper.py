@@ -1,13 +1,15 @@
 """Scraper de coches.net (ES): fetch del SRP → parser → mapper.
 
-coches.net devuelve 200 a peticiones HTTP simples (verificado en vivo 2026-08),
-pero intercala una página de bloqueo JS ("Ups! Parece que algo no va bien...")
-sin `__INITIAL_PROPS__`. El scraper detecta ese bloqueo (página sin anuncios
-reconocibles) y lo reporta como error de fetch, no lo silencia.
+coches.net responde 200 a peticiones HTTP simples (verificado en vivo 2026-12), pero
+a veces devuelve una página de bloqueo sin datos. El scraper la detecta y para.
+
+Se busca por modelo con las páginas públicas `/{marca}/{modelo}/segunda-mano/`. Su
+`robots.txt` permite esas rutas y su paginación hasta la 6; los filtros por parámetros
+(precio, año, orden) y las páginas siguientes no, y no se usan.
 """
 
 import logging
-import urllib.parse
+import time
 from collections.abc import Callable
 
 import httpx
@@ -19,7 +21,12 @@ from scrapers.coches_net.parser import CochesNetParser, ParseError
 
 logger = logging.getLogger(__name__)
 
-SEARCH_URL = "https://www.coches.net/segunda-mano/"
+BASE_URL = "https://www.coches.net"
+SEARCH_URL = f"{BASE_URL}/segunda-mano/"
+
+MAX_PAGE = 6  # lo que permite robots.txt
+_PAGE_SIZE = 30  # las páginas llenas traen unos 35 anuncios
+_DELAY_SECONDS = 20.0  # con 5 s bloqueó tras cinco páginas (diciembre de 2026)
 
 _DEFAULT_HEADERS = {
     "User-Agent": (
@@ -44,6 +51,7 @@ class CochesNetScraper(BaseScraper):
         client: httpx.Client | None = None,
         proxy: str | None = None,
         timeout: float = 30.0,
+        delay: float = _DELAY_SECONDS,
     ) -> None:
         super().__init__(parser or CochesNetParser(), mapper or CochesNetMapper())
         if client is None:
@@ -57,19 +65,17 @@ class CochesNetScraper(BaseScraper):
                 proxy=proxy,
             )
         self._client = client
+        self._delay = delay
 
     @staticmethod
-    def _build_url(page: int) -> str:
-        if page <= 1:
-            return SEARCH_URL
-        return f"{SEARCH_URL}?{urllib.parse.urlencode({'pg': str(page)})}"
+    def _build_url(page: int, model: str | None = None) -> str:
+        url = f"{BASE_URL}/{model}/segunda-mano/" if model else SEARCH_URL
+        return url if page <= 1 else f"{url}?pg={page}"
 
     def _fetch(self, url: str) -> str:
         response = self._client.get(url)
         if response.status_code == 403:
-            raise RuntimeError(
-                "coches.net bloqueó la petición (403). Revisa IP/proxy/user-agent."
-            )
+            raise RuntimeError("coches.net bloqueó la petición (403).")
         response.raise_for_status()
         return response.text
 
@@ -77,23 +83,44 @@ class CochesNetScraper(BaseScraper):
         self,
         max_pages: int = 1,
         on_page: Callable[[int, str], None] | None = None,
+        models: list[str] | None = None,
     ) -> list[NormalizedListing]:
-        """Scrapea páginas. `on_page(page, html)` se invoca con el raw de cada página."""
+        """Scrapea hasta `max_pages` de cada modelo (o de la búsqueda general).
+
+        `models` son rutas del portal ("bmw/serie_3"). `on_page(page, html)` recibe el
+        HTML de cada página, numeradas seguidas. Un bloqueo detiene la ejecución:
+        insistir solo lo alarga; lo ya leído se conserva.
+        """
         listings: list[NormalizedListing] = []
-        for page in range(1, max_pages + 1):
-            html = self._fetch(self._build_url(page))
-            if on_page is not None:
-                on_page(page, html)
-            try:
-                records = self.parser.parse(html)
-            except ParseError as exc:
-                raise RuntimeError(
-                    f"coches.net devolvió una página sin __INITIAL_PROPS__ "
-                    f"(bloqueo anti-bot?) en la página {page}: {exc}"
-                ) from exc
-            for record in records:
+        pages = range(1, min(max_pages, MAX_PAGE) + 1)
+        fetched = 0
+        for model in models or [None]:
+            for page in pages:
+                if fetched:
+                    time.sleep(self._delay)
                 try:
-                    listings.append(self.mapper.map(record))
-                except (TypeError, ValueError) as exc:
-                    logger.warning("Anuncio %s de coches_net descartado: %s", record.get("id"), exc)
+                    html = self._fetch(self._build_url(page, model))
+                    fetched += 1
+                    if on_page is not None:
+                        on_page(fetched, html)
+                    records = self.parser.parse(html)
+                except (RuntimeError, ParseError) as exc:
+                    if not listings:
+                        raise RuntimeError(f"coches.net, {model or 'general'} página {page}: {exc}") from exc
+                    logger.warning("coches.net se detiene en %s página %s: %s", model, page, exc)
+                    return listings
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code != 404:
+                        raise
+                    logger.warning("coches.net no tiene la página de %s", model)
+                    break
+                for record in records:
+                    try:
+                        listings.append(self.mapper.map(record))
+                    except (TypeError, ValueError) as exc:
+                        logger.warning(
+                            "Anuncio %s de coches_net descartado: %s", record.get("id"), exc
+                        )
+                if len(records) < _PAGE_SIZE:  # última página
+                    break
         return listings

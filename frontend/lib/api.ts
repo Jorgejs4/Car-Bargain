@@ -46,13 +46,21 @@ export interface ListingListItem {
   cross_border_margin: number | null;
   /** Venta en España - compra - importación. */
   margin: number | null;
-  /** Margen sobre la compra más la importación. */
+  /** Margen menos IVA, puesta a punto, garantía y gastos de venta. */
+  net_margin: number | null;
+  /** Margen neto sobre la compra más la importación. */
   roi: number | null;
   cross_border_score: number | null;
   estimated_import_cost: number | null;
   total_cost_es: number | null;
   first_seen_at: string;
   last_seen_at: string | null;
+  /** Fecha de publicación según el portal; null si no la da. */
+  published_at: string | null;
+  days_on_sale: number;
+  initial_price: number | null;
+  /** Lo que ha bajado desde el primer precio visto; null si no ha bajado. */
+  price_drop: number | null;
 }
 
 export interface VehicleRead {
@@ -120,6 +128,8 @@ export interface ListingDetail extends ListingListItem {
   import_breakdown: ImportBreakdown | null;
   market_analysis: MarketAnalysis | null;
   market: MarketStats | null;
+  /** Otros países donde se anuncia este mismo coche. */
+  also_listed_in: { country: string; id: number; url: string | null }[];
 }
 
 export interface MarketValue {
@@ -136,7 +146,7 @@ export interface ImportDestination {
   sale_value: number;
   comparables: number;
   confidence: "high" | "medium";
-  /** false: impuestos del país sin modelar; no hay coste ni margen. */
+  /** false: país sin impuestos modelados o falta un dato del coche; no hay coste ni margen. */
   costs_known: boolean;
   import_cost: number | null;
   total_cost: number | null;
@@ -144,7 +154,7 @@ export interface ImportDestination {
   roi: number | null;
 }
 
-export type MarketWarning = "suspicious_price" | "auction" | "new_vehicle_vat" | "unknown_co2";
+export type MarketWarning = "suspicious_price" | "auction" | "new_vehicle_vat" | "unknown_co2" | "old_tax_rules";
 
 export interface MarketAnalysis {
   excluded: "problem" | null;
@@ -156,6 +166,8 @@ export interface MarketAnalysis {
   own_basis: "local" | "europe" | null;
   repair: { cost: number; damages: string[] };
   destinations: ImportDestination[];
+  /** Gastos de revenderlo en España; null si no hay margen calculado. */
+  resale_costs?: { vat: number; preparation: number; warranty: number; selling: number; total: number } | null;
   warnings: MarketWarning[];
   /** Lo que suben o bajan las fotos el valor frente a la mediana del modelo (0,05 = 5 %). */
   photo_effect?: number | null;
@@ -236,7 +248,10 @@ export interface ListingFilters {
   min_bargain_score?: number;
   min_absolute_margin?: number;
   min_cross_border_margin?: number;
-  min_margin?: number;
+  min_net_margin?: number;
+  only_opportunities?: boolean;
+  min_days_on_sale?: number;
+  price_dropped?: boolean;
   sort_by?: string;
   sort_order?: string;
 }
@@ -481,6 +496,7 @@ export interface SavedSearchItem {
   id: number;
   name: string;
   filters: Record<string, string | number | boolean>;
+  notify: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -508,6 +524,14 @@ export async function saveSearch(
   return getJson<SavedSearchItem>("/api/v1/users/me/saved-searches", {
     method: "POST",
     body: JSON.stringify({ name, filters }),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export async function setSearchAlerts(id: number, notify: boolean): Promise<SavedSearchItem> {
+  return getJson<SavedSearchItem>(`/api/v1/users/me/saved-searches/${id}`, {
+    method: "PATCH",
+    body: JSON.stringify({ notify }),
     headers: { "Content-Type": "application/json" },
   });
 }

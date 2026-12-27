@@ -23,6 +23,7 @@ def _login(db, email: str) -> dict:
 
 def _seed_listing(db, **kwargs):
     listing = helpers.make_listing(db, vehicle=helpers.make_vehicle(db), **kwargs)
+    listing.net_margin = 2000
     helpers.make_snapshot(db, listing, price=10000)
     db.commit()
     return listing
@@ -41,6 +42,7 @@ def _seed_listing(db, **kwargs):
         ("DELETE", "favorites/1"),
         ("GET", "saved-searches"),
         ("POST", "saved-searches"),
+        ("PATCH", "saved-searches/1"),
         ("DELETE", "saved-searches/1"),
     ],
 )
@@ -69,6 +71,12 @@ def test_each_account_sees_only_its_own_data(committed_session) -> None:
     assert client.get(f"{base}/favorites", headers=luis).json() == []
     assert client.get(f"{base}/saved-searches", headers=luis).json() == []
     assert client.delete(f"{base}/saved-searches/{search['id']}", headers=luis).status_code == 404
+    url = f"{base}/saved-searches/{search['id']}"
+    assert client.patch(url, headers=luis, json={"notify": False}).status_code == 404
+    assert (search["notify"], client.patch(url, headers=ana, json={"notify": False}).json()["notify"]) == (
+        True,
+        False,
+    )
     client.delete(f"{base}/favorites/{listing.id}", headers=luis)
     assert len(client.get(f"{base}/favorites", headers=ana).json()) == 1
 
@@ -114,3 +122,22 @@ def test_manual_evaluation_emails_only_the_mailbox_owner(committed_session, monk
 def test_register_rejects_email_longer_than_user_key(committed_session) -> None:
     payload = {"email": "a" * 60 + "@example.com", "password": "clave-de-prueba"}
     assert client.post("/api/v1/auth/register", json=payload).status_code == 422
+
+
+def test_own_searches_come_before_general_deals(committed_session) -> None:
+    """Una ronda crea muchos avisos a la vez; los pedidos expresamente no quedan tapados."""
+    db = committed_session
+    ana = _login(db, "ana@example.com")
+    listing = _seed_listing(db)
+    pref = AlertPreference(user_key="ana@example.com")
+    db.add(pref)
+    db.flush()
+    for event, kind in (("a", "search"), ("b", "deal"), ("c", "price_drop"), ("d", "deal")):
+        db.add(
+            Notification(
+                preference_id=pref.id, listing_id=listing.id, event=event, title="x", body={"kind": kind}
+            )
+        )
+    db.commit()
+    kinds = [n["body"]["kind"] for n in client.get("/api/v1/users/me/notifications", headers=ana).json()]
+    assert kinds == ["price_drop", "search", "deal", "deal"]

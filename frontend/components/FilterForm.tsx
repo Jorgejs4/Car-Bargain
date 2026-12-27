@@ -14,7 +14,7 @@ const REGION_OPTIONS = [
 
 const TEXT_FILTERS = [
   "brand", "model", "variant", "region", "price_min", "price_max", "year_min", "year_max",
-  "mileage_min", "mileage_max", "fuel", "transmission", "seller_type", "min_margin",
+  "mileage_min", "mileage_max", "fuel", "transmission", "seller_type", "min_margin", "min_days_on_sale",
 ] as const;
 
 type FilterKey = (typeof TEXT_FILTERS)[number];
@@ -32,6 +32,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
   const params = new URLSearchParams(query);
   const values = Object.fromEntries(TEXT_FILTERS.map((key) => [key, params.get(key) ?? ""])) as Record<FilterKey, string>;
   const onlyDeals = params.get("gangas") !== "no";
+  const onlyDropped = params.get("price_dropped") === "true";
   const [open, setOpen] = useState(false);
   const [brands, setBrands] = useState<string[]>([]);
   const [models, setModels] = useState<string[]>([]);
@@ -72,7 +73,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
   }
 
   const activeCount =
-    TEXT_FILTERS.filter((key) => values[key]).length + (mode === "home" && !onlyDeals ? 1 : 0);
+    TEXT_FILTERS.filter((key) => values[key]).length + (mode === "home" && !onlyDeals ? 1 : 0) + (onlyDropped ? 1 : 0);
 
   const select = (key: FilterKey, label: string, options: { value: string; label: string }[], all: string, disabled = false) => (
     <Field label={label}>
@@ -108,7 +109,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
             <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-primary" checked={onlyDeals} onChange={(e) => apply({ gangas: e.target.checked ? "" : "no" })} />
             <span>
               <span className="font-semibold">Solo oportunidades</span>
-              <span className="block text-muted">Dejan margen al venderlos en España y no declaran problemas.</span>
+              <span className="block text-muted">Dejan al menos 500 € netos al venderlos en España y no declaran problemas.</span>
             </span>
           </label>
         )}
@@ -133,14 +134,20 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
           {select("fuel", "Combustible", FUEL_OPTIONS, "Todos")}
           {select("transmission", "Cambio", TRANSMISSION_OPTIONS, "Todos")}
           {select("seller_type", "Vendedor", SELLER_OPTIONS, "Todos")}
-          <Field label="Margen mínimo (€)">{number("min_margin", "Margen mínimo", "Por ejemplo, 500")}</Field>
+          <Field label="Margen neto mínimo (€)">{number("min_margin", "Margen neto mínimo", "Por ejemplo, 1500")}</Field>
+          <Field label="Días mínimos a la venta">{number("min_days_on_sale", "Días mínimos a la venta", "Por ejemplo, 60")}</Field>
         </div>
+
+        <label className="flex items-start gap-3 text-sm">
+          <input type="checkbox" className="mt-0.5 size-5 shrink-0 accent-primary" checked={onlyDropped} onChange={(e) => apply({ price_dropped: e.target.checked ? "true" : "" })} />
+          <span className="font-semibold">Solo los que han bajado de precio</span>
+        </label>
 
         <div className="flex flex-wrap gap-2">
           <button type="button" onClick={() => setOpen(false)} className={`${buttonSecondary} flex-1 lg:hidden`}>Ver resultados</button>
           <button
             type="button"
-            onClick={() => apply(Object.fromEntries([...TEXT_FILTERS, "gangas"].map((key) => [key, ""])))}
+            onClick={() => apply(Object.fromEntries([...TEXT_FILTERS, "gangas", "price_dropped"].map((key) => [key, ""])))}
             disabled={!activeCount}
             className={`${buttonSecondary} flex-1`}
           >
@@ -235,7 +242,7 @@ function SaveSearch({ filters }: { filters: Record<string, string> }) {
       <button type="submit" disabled={state === "saving"} className={`${buttonSecondary} w-full`}>
         {state === "saving" ? "Guardando…" : "Guardar búsqueda"}
       </button>
-      {state === "saved" && <Notice tone="good">Búsqueda guardada.</Notice>}
+      {state === "saved" && <Notice tone="good">Búsqueda guardada. Te avisaremos de los coches nuevos y de los que cambien de precio.</Notice>}
       {state === "error" && <Notice tone="bad">No se pudo guardar la búsqueda. Inténtalo de nuevo.</Notice>}
     </form>
   );

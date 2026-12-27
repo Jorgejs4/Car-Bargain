@@ -4,10 +4,15 @@ import logging
 
 import httpx
 from scrapers.base.detail import extract_detail_text
+from scrapers.coches_net.parser import has_state
 
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+
+class DetailBlockedError(RuntimeError):
+    """El portal no enseña la ficha: hay que dejarla para otro momento."""
 
 _HEADERS_BY_SOURCE = {
     "autoscout24": {
@@ -25,7 +30,7 @@ _HEADERS_BY_SOURCE = {
 }
 
 
-def fetch_listing_detail(source: str, url: str) -> dict[str, str | None]:
+def fetch_listing_detail(source: str, url: str) -> dict:
     """Descarga una página de detalle; errores se propagan al task para reintento."""
     headers = _HEADERS_BY_SOURCE.get(source, _HEADERS_BY_SOURCE["autoscout24"])
     with httpx.Client(
@@ -35,7 +40,12 @@ def fetch_listing_detail(source: str, url: str) -> dict[str, str | None]:
         proxy=settings.scraper_proxy or None,
     ) as client:
         response = client.get(url)
+        if response.status_code == 403:
+            raise DetailBlockedError(source)
         response.raise_for_status()
+        # coches.net bloquea con un 200 y una página de disculpa sin datos.
+        if source == "coches_net" and not has_state(response.text):
+            raise DetailBlockedError(source)
         return extract_detail_text(response.text)
 
 

@@ -4,8 +4,15 @@ from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 from app.main import app
-from app.models import ListingEvent, ListingEventType, ListingSnapshot, ListingStatus
+from app.models import (
+    Listing,
+    ListingEvent,
+    ListingEventType,
+    ListingSnapshot,
+    ListingStatus,
+)
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from tests import helpers
 
@@ -293,6 +300,8 @@ def test_margin_is_sale_in_spain_minus_purchase_and_import(committed_session) ->
         if import_cost is not None:
             listing.total_cost_es = price + import_cost
             listing.cross_border_margin = sale - price - import_cost if sale else None
+        if listing.margin is not None:
+            listing.net_margin = listing.margin - 1000
     committed_session.commit()
 
     def search(**params) -> list[dict]:
@@ -304,7 +313,10 @@ def test_margin_is_sale_in_spain_minus_purchase_and_import(committed_session) ->
     assert ids(by_margin)[:3] == ["frances", "espanol", "aleman"]
     by_roi = search(sort_by="roi", min_margin=1)
     assert ids(by_roi) == ["frances", "espanol", "aleman"]
-    assert [round(item["roi"], 3) for item in by_roi] == [0.282, 0.25, 0.003]
+    assert [round(item["roi"], 3) for item in by_roi] == [0.235, 0.125, -0.036]
+    # El mínimo para ser oportunidad se mira sobre lo que queda después de gastos.
+    assert ids(search(sort_by="net_margin", only_opportunities=True)) == ["frances", "espanol"]
+    assert ids(search(min_net_margin=1001)) == ["frances"]
     assert ids(search(min_margin=500)) == ["espanol", "frances"]
     # Un coche que ya está en España solo cuesta su precio.
     assert ids(search(sort_by="total_cost", sort_order="asc"))[:2] == ["espanol", "espanol_sin_comparables"]
@@ -322,3 +334,99 @@ def test_repeated_ads_are_listed_once(committed_session) -> None:
     assert (page["total"], [item["source_listing_id"] for item in page["items"]]) == (1, ["sevilla"])
     # Un favorito o un enlace guardado al anuncio repetido sigue abriendo.
     assert client.get(f"/api/v1/listings/{ads[1].id}").status_code == 200
+
+
+def test_ad_data_wins_over_the_matched_vehicle(committed_session) -> None:
+    """El vehículo emparejado agrupa anuncios de años, versiones y CO₂ distintos."""
+    vehicle = helpers.make_vehicle(committed_session, year=2019, variant="Advance")
+    vehicle.co2_g_km = 210
+    own = helpers.make_listing(committed_session, vehicle=vehicle, country="DE")
+    helpers.make_snapshot(
+        committed_session,
+        own,
+        price=20_000,
+        raw_data={"year": 2020, "variant": "M Sport", "co2_g_km": 110, "fuel": None},
+    )
+    bare = helpers.make_listing(committed_session, vehicle=vehicle)
+    helpers.make_snapshot(committed_session, bare)
+    committed_session.commit()
+
+    def ids(**params) -> set[int]:
+        page = client.get("/api/v1/listings", params=params).json()
+        assert page["total"] == len(page["items"])
+        return {item["id"] for item in page["items"]}
+
+    assert ids(year_min=2020) == {own.id}
+    assert ids(year_max=2019) == {bare.id}
+    assert ids(variant="m sport") == {own.id}
+    assert ids(variant="advance") == ids(fuel="diesel") == {own.id, bare.id}
+
+    detail = client.get(f"/api/v1/listings/{own.id}").json()
+    assert (detail["year"], detail["variant"], detail["fuel"]) == (2020, "M Sport", "diesel")
+    assert (detail["vehicle"]["year"], detail["vehicle"]["co2_g_km"]) == (2020, 110)
+    assert detail["import_breakdown"]["registration_tax"] == 0  # 110 g/km, exento
+    assert client.get(f"/api/v1/listings/{bare.id}").json()["year"] == 2019
+
+
+def test_total_survives_a_page_out_of_range(committed_session) -> None:
+    listing = helpers.make_listing(committed_session, vehicle=helpers.make_vehicle(committed_session))
+    helpers.make_snapshot(committed_session, listing)
+    committed_session.commit()
+    page = client.get("/api/v1/listings", params={"page": 5}).json()
+    assert (page["items"], page["total"]) == ([], 1)
+
+
+def test_days_on_sale_and_price_drops(committed_session) -> None:
+    now = datetime.now(timezone.utc)
+    for name, published, seen, first, price in (
+        ("viejo", now - timedelta(days=90, hours=1), now - timedelta(days=2), 20_000, 17_500),
+        ("sin_fecha", None, now - timedelta(days=30, hours=1), 15_000, 15_000),
+        ("subido", now - timedelta(hours=5), now - timedelta(hours=1), 9_000, 9_500),
+    ):
+        _, listing = _seed_one(
+            committed_session,
+            listing_kwargs={"source_listing_id": name},
+            snapshot_kwargs={"price": price},
+        )
+        listing.published_at, listing.first_seen_at, listing.initial_price = published, seen, first
+    committed_session.commit()
+
+    def search(**params) -> list[dict]:
+        return client.get("/api/v1/listings", params=params).json()["items"]
+
+    ads = search(sort_by="days_on_sale")
+    assert [(ad["source_listing_id"], ad["days_on_sale"], ad["price_drop"]) for ad in ads] == [
+        ("viejo", 90, 2500),
+        ("sin_fecha", 30, None),
+        ("subido", 0, None),
+    ]
+    assert [ad["source_listing_id"] for ad in search(min_days_on_sale=30, sort_by="price")] == [
+        "viejo",
+        "sin_fecha",
+    ]
+    assert [ad["source_listing_id"] for ad in search(price_dropped=True)] == ["viejo"]
+    assert search(sort_by="price_drop")[0]["source_listing_id"] == "viejo"
+    assert search(min_days_on_sale=10**9) == []
+
+    # Un retirado cuenta hasta la última vez que se vio, no hasta hoy.
+    gone = committed_session.scalar(select(Listing).where(Listing.source_listing_id == "viejo"))
+    gone.status, gone.last_seen_at = "STALE", now - timedelta(days=80)
+    committed_session.commit()
+    assert search(status="STALE", min_days_on_sale=60) == []
+    assert search(status="STALE", min_days_on_sale=10)[0]["days_on_sale"] == 10
+
+
+def test_detail_says_where_else_the_car_is_advertised(committed_session) -> None:
+    ads = [
+        _seed_one(committed_session, listing_kwargs={"source_listing_id": c, "country": c})[1]
+        for c in ("ES", "BE", "FR")
+    ]
+    ads[1].duplicate_of_id = ads[2].duplicate_of_id = ads[0].id
+    committed_session.commit()
+
+    def elsewhere(ad) -> list[str]:
+        detail = client.get(f"/api/v1/listings/{ad.id}").json()
+        return [other["country"] for other in detail["also_listed_in"]]
+
+    assert elsewhere(ads[0]) == ["BE", "FR"]
+    assert elsewhere(ads[1]) == ["ES", "FR"]

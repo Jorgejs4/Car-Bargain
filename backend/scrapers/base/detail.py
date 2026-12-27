@@ -13,6 +13,13 @@ import re
 from html.parser import HTMLParser
 from typing import Any
 
+from scrapers.coches_net.parser import ParseError, route_data
+
+_COCHES_NET_TRANSMISSION = {
+    "COMMON.TRANSMISSION_MANUAL": "manual",
+    "COMMON.TRANSMISSION_AUTOMATIC": "automatic",
+}
+
 _DESCRIPTION_KEYS = {
     "description",
     "descriptiontext",
@@ -211,6 +218,7 @@ def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
     co2 = _dig(vehicle, "co2emissionInGramPerKmWithFallback", "raw") or _dig(
         vehicle, "wltp", "co2EmissionsCombinedWithFallback", "raw"
     )
+    weight = re.sub(r"\D", "", _dig(vehicle, "rawData", "emptyWeight", "formatted") or "")  # "1.955 kg"
     return {
         "description": _html_to_text(details.get("description")),
         "declared": {
@@ -221,11 +229,33 @@ def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
             "had_accident": _dig(vehicle, "hadAccident") or None,
         },
         "co2_g_km": float(co2) if isinstance(co2, (int, float)) else None,
+        "weight_kg": float(weight) if weight else None,
+        "published_at": details.get("createdTimestampWithOffset"),
+    }
+
+
+def _coches_net_detail(raw_html: str) -> dict[str, Any] | None:
+    """Texto del vendedor de una ficha de coches.net; `None` si no lo es."""
+    try:
+        ad = route_data(raw_html, "ad")["ad"]
+    except ParseError:
+        return None
+    return {
+        "title": _clean(ad.get("title")),
+        "description": seller_text(_html_to_text(ad.get("description"))),
+        "seller_comment": None,
+        "declared": {},
+        "co2_g_km": None,
+        "transmission": _COCHES_NET_TRANSMISSION.get(ad.get("transmissionType")),
     }
 
 
 def extract_detail_text(raw_html: str) -> dict[str, Any]:
     """Devuelve título, comentario del vendedor, estado declarado y CO₂."""
+    coches_net = _coches_net_detail(raw_html)
+    if coches_net is not None:
+        return coches_net
+
     parser = _MetaParser()
     parser.feed(raw_html)
 

@@ -33,6 +33,7 @@ class ListingRead(BaseModel):
     predicted_price_es: float | None
     cross_border_margin: float | None
     margin: float | None
+    net_margin: float | None
     roi: float | None
     cross_border_score: float | None
     estimated_import_cost: float | None
@@ -82,6 +83,7 @@ class ListingListItem(BaseModel):
     predicted_price_es: float | None
     cross_border_margin: float | None
     margin: float | None
+    net_margin: float | None
     roi: float | None
     cross_border_score: float | None
     estimated_import_cost: float | None
@@ -89,6 +91,10 @@ class ListingListItem(BaseModel):
 
     first_seen_at: datetime
     last_seen_at: datetime | None
+    published_at: datetime | None
+    days_on_sale: int
+    initial_price: float | None
+    price_drop: float | None
 
 
 class ListingDetail(ListingListItem):
@@ -100,5 +106,6 @@ class ListingDetail(ListingListItem):
     events: list[ListingEventRead]
     photo_analyses: list[PhotoAnalysisRead]
     market_analysis: dict | None = None
+    also_listed_in: list[dict] = []
     import_breakdown: dict | None = None
     market: dict | None = None

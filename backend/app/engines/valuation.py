@@ -28,13 +28,21 @@ import math
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from statistics import median
 
 from sqlalchemy import Text, cast, func, select, update
 from sqlalchemy.orm import Session
 
-from app.engines.import_costs import estimate_import, supported_destinations
+from app.core.config import settings
+from app.engines.import_costs import (
+    ImportEstimate,
+    estimate_import,
+    rules_outdated,
+    supported_destinations,
+)
 from app.engines.repairs import RepairEstimate, estimate_repairs
+from app.engines.resale_costs import estimate_resale
 from app.models import Listing, ListingSnapshot, ListingStatus, Vehicle
 from app.services.deal_filters import is_clean_deal
 from app.services.normalization import normalize_identity
@@ -42,12 +50,16 @@ from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v3"
+MODEL_VERSION = "market-v5"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
 
 MIN_COMPARABLES = 3
+# Un anuncio deja de servir de comparable cuando lleva este tiempo sin verse. En
+# diciembre de 2026, valorar en España solo con los de agosto (casi todos de coches.net)
+# daba un 9 % de más. El plazo es prudencial: aún no hay datos para afinarlo.
+MAX_COMPARABLE_AGE = timedelta(days=90)
 # Cada análisis es un JSON largo: se guardan por bloques para que la memoria no
 # dependa de cuántos anuncios haya.
 _SAVE_BLOCK = 500
@@ -94,11 +106,13 @@ class MarketRow:
     transmission: str | None = None
     power_kw: float | None = None
     co2_g_km: float | None = None
+    weight_kg: float | None = None
     has_problem: bool = False
     auction: bool = False  # el precio es una puja, no lo que costará el coche
     clean: bool = False
     repair: RepairEstimate = field(default_factory=RepairEstimate)
     active: bool = True
+    recent: bool = True  # visto hace poco: su precio todavía dice algo del mercado
     photo_value: float | None = None  # nota de las fotos, en logaritmo del precio
 
 
@@ -139,27 +153,34 @@ def _conflict(a: str | None, b: str | None) -> bool:
 # Las cadenas (Flexicar, Autohero, OcasionPlus...) anuncian cada coche en todas
 # sus ciudades: en diciembre de 2026 eran la mitad de los Audi A3 de España.
 _SAME_CAR_PRICE_GAP = 0.10
+_MIN_CROSS_COUNTRY_KM = 1000
 
 
 def _same_car(a: MarketRow, b: MarketRow) -> bool:
     """¿Son dos anuncios del mismo coche físico? (misma marca y modelo)"""
-    if not a.km or (a.country, a.year, a.km) != (b.country, b.year, b.km) or _conflict(a.fuel, b.fuel):
+    if not a.km or (a.year, a.km) != (b.year, b.km) or _conflict(a.fuel, b.fuel):
         return False
+    if a.country != b.country:
+        # Un vendedor que publica en varios países pone el mismo precio en todos. Con
+        # pocos kilómetros coinciden coches distintos de un mismo lote.
+        same_power = not (a.power_kw and b.power_kw) or abs(a.power_kw - b.power_kw) <= 1
+        return a.price == b.price and same_power and a.km >= _MIN_CROSS_COUNTRY_KM and a.km % 1000 != 0
     if a.km % 1000 == 0:  # kilómetros redondos: coinciden por casualidad
         return a.price == b.price
     return abs(a.price - b.price) <= _SAME_CAR_PRICE_GAP * max(a.price, b.price)
 
 
 def find_duplicates(rows: list[MarketRow]) -> dict[int, int]:
-    """Anuncio repetido -> anuncio que representa al coche: activo y más barato."""
+    """Anuncio repetido -> el que representa al coche: activo, más barato y, a igual
+    precio, el de España, que no paga importación."""
     groups: dict[tuple, list[MarketRow]] = defaultdict(list)
     for row in rows:
         if row.km:
-            groups[row.brand, row.model, row.country, row.year, row.km].append(row)
+            groups[row.brand, row.model, row.year, row.km].append(row)
     duplicates: dict[int, int] = {}
     for group in groups.values():
         shown: list[MarketRow] = []
-        for row in sorted(group, key=lambda r: (not r.active, r.price, r.listing_id)):
+        for row in sorted(group, key=lambda r: (not r.active, r.price, r.country != "ES", r.listing_id)):
             same = next((other for other in shown if _same_car(row, other)), None)
             if same is None:
                 shown.append(row)
@@ -216,7 +237,7 @@ class MarketModels:
         self._pool: dict[tuple[str, str], list[MarketRow]] = defaultdict(list)
         self.duplicates = find_duplicates(rows)
         for row in rows:
-            if row.has_problem or row.auction or row.price < _MIN_REAL_PRICE or not row.year:
+            if not row.recent or row.has_problem or row.auction or row.price < _MIN_REAL_PRICE or not row.year:
                 continue
             if row.listing_id not in self.duplicates:
                 self._pool[row.brand, row.model].append(row)
@@ -285,6 +306,19 @@ class MarketModels:
         return value if value is not None and value.countries >= 2 else None
 
 
+def _import_estimate(row: MarketRow, target: str) -> ImportEstimate | None:
+    return estimate_import(
+        source_country=row.country,
+        target_country=target,
+        price_eur=row.price,
+        co2_g_km=row.co2_g_km,
+        fuel=row.fuel,
+        year=row.year or None,
+        power_kw=row.power_kw,
+        weight_kg=row.weight_kg,
+    )
+
+
 def analyze(row: MarketRow, models: MarketModels) -> dict:
     """Análisis completo de un anuncio, listo para guardar como JSON."""
     analysis: dict = {
@@ -297,6 +331,7 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
         "own_basis": None,
         "repair": row.repair.as_dict(),
         "destinations": [],
+        "resale_costs": None,
         "warnings": [],
         "photo_effect": models.photo_effect(row),
     }
@@ -325,30 +360,26 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
         analysis["warnings"].append("new_vehicle_vat")
     if row.country != "ES" and row.co2_g_km is None and row.fuel != "electric":
         analysis["warnings"].append("unknown_co2")
+    if rules_outdated():
+        analysis["warnings"].append("old_tax_rules")
 
     for country, market in markets.items():
         if country == row.country or market.sale_value is None:
             continue
         sale_value = market.sale_value - row.repair.cost
+        estimate = _import_estimate(row, country) if country in supported_destinations() else None
         destination = {
             "country": country,
             "sale_value": round(sale_value, 2),
             "comparables": market.comparables,
             "confidence": market.confidence,
-            "costs_known": country in supported_destinations(),
+            "costs_known": estimate is not None,
             "import_cost": None,
             "total_cost": None,
             "margin": None,
             "roi": None,
         }
-        if destination["costs_known"]:
-            estimate = estimate_import(
-                source_country=row.country,
-                target_country=country,
-                price_eur=row.price,
-                co2_g_km=row.co2_g_km,
-                fuel=row.fuel,
-            )
+        if estimate is not None:
             total = row.price + estimate.total_import_cost
             destination.update(
                 import_cost=estimate.total_import_cost,
@@ -388,7 +419,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             ListingSnapshot.price,
             ListingSnapshot.mileage,
             ListingSnapshot.title.op("~*")(_AUCTION_PATTERN).label("auction"),
-            *(raw[name].astext.label(name) for name in _OWN_FIELDS),
+            *(raw[name].astext.label(name) for name in (*_OWN_FIELDS, "weight_kg")),
         )
         .distinct(ListingSnapshot.listing_id)
         .order_by(
@@ -404,6 +435,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             Listing.id,
             Listing.country,
             Listing.status,
+            Listing.last_seen_at,
             Listing.needs_review,
             Listing.photo_signals,
             text["has_problem"].astext.label("has_problem"),
@@ -412,6 +444,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             latest.c.price,
             latest.c.mileage,
             latest.c.auction,
+            latest.c.weight_kg,
             Vehicle.brand,
             Vehicle.model,
             # Los datos del propio anuncio mandan: el vehículo emparejado puede
@@ -430,6 +463,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
         )
     )
     rows = []
+    oldest = datetime.now(timezone.utc) - MAX_COMPARABLE_AGE
     for r in session.execute(query):
         identity = normalize_identity(brand=r.brand, model=r.model)
         rows.append(
@@ -445,6 +479,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                 transmission=r.transmission,
                 power_kw=float(r.power_kw) if r.power_kw else None,
                 co2_g_km=float(r.co2_g_km) if r.co2_g_km else None,
+                weight_kg=float(r.weight_kg) if r.weight_kg else None,
                 has_problem=r.has_problem == "true",
                 auction=bool(r.auction),
                 clean=is_clean_deal(
@@ -452,6 +487,7 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
                 ),
                 repair=estimate_repairs(r.cosmetic_types),
                 active=r.status == ListingStatus.ACTIVE,
+                recent=r.last_seen_at is None or r.last_seen_at >= oldest,
                 photo_value=_photo_value(r.photo_signals),
             )
         )
@@ -468,22 +504,18 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
 
     import_cost = total_cost = None
     if row.country != "ES" and not row.has_problem:
-        estimate = estimate_import(
-            source_country=row.country,
-            target_country="ES",
-            price_eur=row.price,
-            co2_g_km=row.co2_g_km,
-            fuel=row.fuel,
-        )
-        import_cost = estimate.total_import_cost
+        import_cost = _import_estimate(row, "ES").total_import_cost  # España siempre se calcula
         total_cost = round(row.price + import_cost, 2)
 
-    margin = score = None
+    margin = net_margin = score = None
     # El IVA de un coche casi nuevo solo se paga al importarlo.
     vat_risk = row.country != "ES" and "new_vehicle_vat" in analysis["warnings"]
     if sale and row.clean and trusted and not vat_risk:
         margin = round(sale - (row.price if total_cost is None else total_cost), 2)
         score = round(margin / sale, 6)
+        resale = estimate_resale(sale_price=sale, purchase_price=row.price)
+        net_margin = round(margin - resale.total, 2)
+        analysis["resale_costs"] = resale.as_dict()
 
     has_own = bool(own) and trusted
     return {
@@ -496,6 +528,7 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
         "total_cost_es": total_cost,
         "cross_border_margin": margin,
         "cross_border_score": score,
+        "net_margin": net_margin,
         "market_analysis": analysis,
     }
 
@@ -513,7 +546,8 @@ def score_all(session: Session) -> dict:
         analysis = analyze(row, models)
         values = _listing_values(row, analysis)
         scored += values["predicted_price"] is not None
-        opportunities += (values["cross_border_margin"] or 0) > 0
+        net_margin = values["net_margin"]
+        opportunities += net_margin is not None and net_margin >= settings.min_net_margin
         block.append(values | {"duplicate_of_id": models.duplicates.get(row.listing_id)})
         if len(block) == _SAVE_BLOCK:
             session.execute(update(Listing), block)

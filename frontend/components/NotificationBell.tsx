@@ -8,6 +8,14 @@ import { linkClass } from "@/components/ui";
 import { useSession } from "@/lib/session";
 import { countryName, fmtMoney } from "@/lib/format";
 
+/** De qué avisa; los avisos antiguos no lo indican. */
+function reason(body: NotificationItem["body"]): string | null {
+  if (body?.kind === "price_drop" && typeof body.old_price === "number") return `Tu favorito ha bajado: antes ${fmtMoney(body.old_price)}`;
+  if (body?.kind === "search" && typeof body.search === "string") return `${body.is_new ? "Nuevo" : "Cambio de precio"} en tu búsqueda «${body.search}»`;
+  if (body?.kind === "deal") return "Cumple tus criterios";
+  return null;
+}
+
 const REFRESH_MS = 15 * 60 * 1000;
 
 /** Los avisos son de cada cuenta: sin sesión no hay campana. */
@@ -99,17 +107,19 @@ function Bell() {
           ) : (
             <ul className="max-h-96 divide-y divide-line overflow-auto">
               {items.map((n) => {
-                const { price, margin, country } = n.body ?? {};
+                const { price, net_margin: margin, country } = n.body ?? {};
+                const why = reason(n.body);
                 return (
                   <li key={n.id}>
                     <button type="button" onClick={() => void openItem(n)} className="block w-full px-4 py-3 text-left text-sm hover:bg-sunken">
                       <span className="block font-semibold">{n.title}</span>
+                      {why && <span className="mt-0.5 block wrap-break-word">{why}</span>}
                       <span className="mt-0.5 flex justify-between gap-3 text-muted">
                         <span>
                           {typeof price === "number" ? fmtMoney(price) : "Sin precio"}
                           {typeof country === "string" && ` en ${countryName(country)}`}
                         </span>
-                        {typeof margin === "number" && margin > 0 && <span className="font-semibold text-save">{fmtMoney(margin)} de margen</span>}
+                        {typeof margin === "number" && margin > 0 && <span className="font-semibold text-save">{fmtMoney(margin)} netos</span>}
                       </span>
                     </button>
                   </li>

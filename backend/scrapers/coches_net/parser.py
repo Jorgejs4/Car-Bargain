@@ -1,81 +1,47 @@
-"""Parser de coches.net (SRP) desde el JSON embebido en `window.__INITIAL_PROPS__`.
+"""Parser de coches.net: lee el estado que la página lleva incrustado.
 
-coches.net es una SPA que incrusta el estado SSR en:
+coches.net es una SPA de React Router que incrusta sus datos en:
 
-    window.__INITIAL_PROPS__ = JSON.parse("...")
+    window.__staticRouterHydrationData = JSON.parse("...")
 
-El payload es un string JS escapado (con `\"`), así que se decodifica en dos
-pasos: primero el literal de string JS y luego el JSON resultante.
+El contenido es un string JS escapado: se decodifica primero el string y luego el
+JSON. Dentro, `loaderData` tiene un bloque por ruta; el de una búsqueda trae
+`initialResults` (`items`, `totalPages`, `totalResults`) y el de una ficha, `ad`.
 
-Estructura real verificada en vivo (2026-08, fixture `srp.json`):
-- `initialResults["items"]`: lista de anuncios (≈35 por página).
-- `initialResults["totalResults"]` / `totalPages`: contadores.
-- Paginación con `?pg=N` (`paginationPlaceholderUrl`).
-
-Nota anti-bot: coches.net intercala páginas de bloqueo JS ("Ups! Parece que
-algo no va bien...") sin `__INITIAL_PROPS__`. En ese caso el parser devuelve
-una lista vacía, y el scraper debe detectar la page vacía como bloqueo.
+Si falta ese estado, la página es un bloqueo ("Ups! Parece que algo no va bien...")
+o el portal ha vuelto a cambiar de formato: en los dos casos se avisa con `ParseError`.
 """
 
 import json
+import re
+
+_STATE = re.compile(r'window\.__staticRouterHydrationData = JSON\.parse\(("(?:[^"\\]|\\.)*")\)', re.DOTALL)
 
 
 class ParseError(ValueError):
     """La respuesta no contiene datos de anuncios reconocibles."""
 
 
-_BLOCKED_MARKER = "window.__INITIAL_PROPS__"
+def has_state(html: str) -> bool:
+    return _STATE.search(html) is not None
 
 
-def _extract_js_string_literal(html: str) -> str:
-    """Extrae el interior de `JSON.parse("...")` respetando escapes de barra."""
-    index = html.find(_BLOCKED_MARKER)
-    if index < 0:
-        raise ParseError("No se encontró window.__INITIAL_PROPS__ (posible bloqueo anti-bot)")
-    start_parse = html.find('= JSON.parse("', index)
-    if start_parse < 0:
-        raise ParseError("window.__INITIAL_PROPS__ no usa JSON.parse")
-    out: list[str] = []
-    escaped = False
-    j = start_parse + len('= JSON.parse("')
-    while j < len(html):
-        char = html[j]
-        if escaped:
-            out.append(char)
-            escaped = False
-        elif char == "\\":
-            # se conserva la barra para poder decodificar el literal con json.loads
-            out.append(char)
-            escaped = True
-        elif char == '"':
-            return "".join(out)
-        else:
-            out.append(char)
-        j += 1
-    raise ParseError("Literal de string JS sin cerrar")
-
-
-def _decode_payload(html: str) -> dict:
-    literal = _extract_js_string_literal(html)
-    # El literal es un string JSON escapado; decodificarlo una vez da el JSON real.
-    decoded = json.loads('"' + literal + '"')
-    if isinstance(decoded, str):
-        decoded = json.loads(decoded)
-    if not isinstance(decoded, dict):
-        raise ParseError("El payload de __INITIAL_PROPS__ no es un objeto")
-    return decoded
+def route_data(html: str, key: str) -> dict:
+    """Bloque de `loaderData` que contiene `key`."""
+    found = _STATE.search(html)
+    if found is None:
+        raise ParseError("Página sin los datos de coches.net (bloqueo anti-bot o cambio de formato)")
+    state = json.loads(json.loads(found[1]))
+    for route in (state.get("loaderData") or {}).values():
+        if isinstance(route, dict) and key in route:
+            return route
+    raise ParseError(f"Los datos de coches.net no traen «{key}»: ha cambiado el formato")
 
 
 class CochesNetParser:
-    """Extrae registros raw de un HTML de SRP o de un estado JSON ya parseado."""
+    """Extrae registros raw de un HTML de búsqueda o de un estado ya parseado."""
 
     def parse(self, raw: str | dict) -> list[dict]:
-        if isinstance(raw, dict):
-            state: dict = raw
-        else:
-            state = _decode_payload(raw)
-        results = state.get("initialResults") or state
-        items = results.get("items")
-        if not isinstance(items, list):
-            return []
-        return [item for item in items if isinstance(item, dict)]
+        state = raw if isinstance(raw, dict) else route_data(raw, "initialResults")
+        items = (state.get("initialResults") or {}).get("items")
+        return [item for item in items or [] if isinstance(item, dict)]

@@ -26,7 +26,7 @@ export function AuthForm({
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [state, setState] = useState<"idle" | "sending" | "error">("idle");
+  const [state, setState] = useState<"idle" | "sending" | "error" | "limited">("idle");
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -35,8 +35,8 @@ export function AuthForm({
       await onSubmit(email, password);
       router.push(returnPath());
       router.refresh();
-    } catch {
-      setState("error");
+    } catch (error) {
+      setState(error instanceof Error && error.message.startsWith("API 429") ? "limited" : "error");
     }
   }
 
@@ -45,6 +45,7 @@ export function AuthForm({
       <PageHeader title={title}>{intro}</PageHeader>
       <form onSubmit={submit} className="space-y-5 rounded-lg bg-surface p-6">
         {state === "error" && <Notice tone="bad">{errorText}</Notice>}
+        {state === "limited" && <Notice tone="warn">Demasiados intentos. Espera unos minutos y vuelve a probar.</Notice>}
         <Field label="Email">
           <input required type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} className={controlClass} />
         </Field>

@@ -27,6 +27,7 @@ import {
   fmtKm,
   fmtMoney,
   fmtPercent,
+  onSaleLabel,
   problemLabel,
   sellerLabel,
   sourceLabel,
@@ -113,6 +114,9 @@ function Summary({ listing }: { listing: ListingDetail }) {
 
       <div className="space-y-3">
         <p className="font-display text-5xl leading-none font-semibold">{fmtMoney(price, listing.currency)}</p>
+        {listing.price_drop != null && (
+          <p><Tag tone="good">Ha bajado {fmtMoney(listing.price_drop, listing.currency)} desde {fmtMoney(listing.initial_price, listing.currency)}</Tag></p>
+        )}
         {!listing.is_historical && <ResaleMargin listing={listing} />}
       </div>
 
@@ -123,6 +127,17 @@ function Summary({ listing }: { listing: ListingDetail }) {
         <DataRow label="Publicado en">
           {sourceLabel(listing.source)}{listing.country && `, ${countryName(listing.country)}`}
         </DataRow>
+        {!listing.is_historical && <DataRow label="Tiempo a la venta">{onSaleLabel(listing)}</DataRow>}
+        {listing.also_listed_in.length > 0 && (
+          <DataRow label="El mismo coche, también en">
+            {listing.also_listed_in.map((other, i) => (
+              <span key={other.id}>
+                {i > 0 && ", "}
+                <Link href={`/listings/${other.id}`} className={linkClass}>{countryName(other.country)}</Link>
+              </span>
+            ))}
+          </DataRow>
+        )}
       </DataList>
 
       {listing.url && (
@@ -146,6 +161,7 @@ const MARKET_WARNINGS: Record<MarketWarning, string> = {
     "Con 6.000 km o menos puede contar como vehículo nuevo y pagar el IVA en destino. Los costes no lo incluyen.",
   unknown_co2:
     "Se desconoce el CO₂, así que el impuesto español se calcula con el tipo máximo. El coste real puede ser menor.",
+  old_tax_rules: "Los impuestos de este año aún no se han revisado: se usan los últimos conocidos.",
 };
 
 function MarketSections({ listing }: { listing: ListingDetail }) {
@@ -190,7 +206,8 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
         </p>
       </Panel>
 
-      <Panel title="Margen según el país de venta">
+      <Panel title="Margen bruto según el país de venta">
+        <p className="mb-4 text-sm text-muted">Venta menos compra e importación, antes del IVA y los gastos de reventa.</p>
         {analysis.destinations.length > 0 ? (
           <ul className="divide-y divide-line">
             {analysis.destinations.map((d) => (
@@ -204,7 +221,7 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
                   </p>
                 </div>
                 <p className="shrink-0 text-right font-semibold">
-                  {d.margin != null ? <Margin value={d.margin} /> : <span className="text-sm font-normal text-muted">Sin impuestos<br />calculados</span>}
+                  {d.margin != null ? <Margin value={d.margin} /> : <span className="text-sm font-normal text-muted">Impuestos<br />sin calcular</span>}
                 </p>
               </li>
             ))}
@@ -216,6 +233,21 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
           <div className="mt-4 space-y-2">
             {analysis.warnings.map((warning) => <Notice key={warning} tone="warn">{MARKET_WARNINGS[warning]}</Notice>)}
           </div>
+        )}
+        {analysis.resale_costs && (
+          <details className="mt-4 text-sm">
+            <summary className={linkClass}>Desglose de los gastos de reventa en España</summary>
+            <div className="mt-2">
+              <DataList>
+                <DataRow label="IVA sobre la diferencia entre venta y compra">{fmtMoney(analysis.resale_costs.vat)}</DataRow>
+                <DataRow label="Puesta a punto">{fmtMoney(analysis.resale_costs.preparation)}</DataRow>
+                <DataRow label="Reserva para la garantía">{fmtMoney(analysis.resale_costs.warranty)}</DataRow>
+                <DataRow label="Anuncios y cambio de titular">{fmtMoney(analysis.resale_costs.selling)}</DataRow>
+                <DataRow label="Total de reventa">{fmtMoney(analysis.resale_costs.total)}</DataRow>
+              </DataList>
+              <p className="mt-2 text-muted">Salvo el IVA, son importes orientativos.</p>
+            </div>
+          </details>
         )}
         {breakdown && (
           <details className="mt-4 text-sm">

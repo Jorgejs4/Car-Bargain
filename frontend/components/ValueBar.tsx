@@ -3,10 +3,10 @@ import { fmtMoney } from "@/lib/format";
 export interface ValuePart {
   label: string;
   value: number;
-  kind: "price" | "cost" | "margin";
+  kind: "price" | "cost" | "resale" | "margin";
 }
 
-const FILL = { price: "bg-chart-price", cost: "bg-chart-cost", margin: "bg-chart-margin" };
+const FILL = { price: "bg-chart-price", cost: "bg-chart-cost", resale: "bg-chart-cost/50", margin: "bg-chart-margin" };
 
 /**
  * Reparte el valor de un coche entre lo que cuesta y lo que queda de margen.

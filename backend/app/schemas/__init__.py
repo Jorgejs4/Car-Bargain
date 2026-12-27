@@ -10,7 +10,12 @@ from app.schemas.listing_event import ListingEventRead, ListingEventType
 from app.schemas.listing_snapshot import ListingSnapshotRead
 from app.schemas.pagination import Page
 from app.schemas.photo_analysis import PhotoAnalysisRead, PhotoAnalysisResult
-from app.schemas.user_saved import FavoriteRead, SavedSearchCreate, SavedSearchRead
+from app.schemas.user_saved import (
+    FavoriteRead,
+    SavedSearchCreate,
+    SavedSearchRead,
+    SavedSearchUpdate,
+)
 from app.schemas.vehicle import VehicleCreate, VehicleRead
 from app.schemas.vehicle_detail import MarketStats, VehicleDetail, VehicleHistoryEntry
 
@@ -35,6 +40,7 @@ __all__ = [
     "RegisterRequest",
     "SavedSearchCreate",
     "SavedSearchRead",
+    "SavedSearchUpdate",
     "UserRead",
     "VehicleCreate",
     "VehicleDetail",

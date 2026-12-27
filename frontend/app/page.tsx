@@ -7,7 +7,7 @@ import { parseHomeFilters, type SearchParams } from "@/lib/filters";
 
 export const dynamic = "force-dynamic";
 
-const DEFAULT_SORT = "margin-desc";
+const DEFAULT_SORT = "net_margin-desc";
 
 export default async function Home({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const params = await searchParams;
@@ -23,7 +23,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Sea
     <ListingsLayout
       mode="home"
       title="Coches para revender en España"
-      intro="Anuncios activos de España y del resto de Europa. El margen es la venta estimada en España menos la compra y la importación."
+      intro="Anuncios activos de España y del resto de Europa. El margen neto es la venta estimada en España menos la compra, la importación, el IVA y los gastos de revenderlo."
     >
       {data ? (
         <ListingResults data={data} basePath="/" params={params} defaultSort={DEFAULT_SORT} empty={empty} />

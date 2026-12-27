@@ -138,7 +138,7 @@ def test_scrape_autoscout24_task_ingests(monkeypatch) -> None:
     scraper = AutoScout24Scraper(
         client=httpx.Client(transport=httpx.MockTransport(handler)), country_delay=0
     )
-    monkeypatch.setattr(tasks, "models_for_run", lambda: ["bmw/320"])
+    monkeypatch.setattr(tasks, "models_for_run", lambda models, size: ["bmw/320"])
     monkeypatch.setattr(tasks, "AutoScout24Scraper", lambda **kwargs: scraper)
     monkeypatch.setattr(tasks, "save_raw", lambda *a, **k: None)
 
@@ -172,7 +172,7 @@ def test_scrape_coches_net_task_ingests(monkeypatch) -> None:
     ).read_text(encoding="utf-8"))
 
     class FakeCochesNetScraper:
-        def run(self, max_pages=1, on_page=None):
+        def run(self, max_pages=1, on_page=None, models=None):
             from scrapers.coches_net.mapper import CochesNetMapper
             from scrapers.coches_net.parser import CochesNetParser
 
@@ -598,14 +598,14 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
 
 
 def test_models_rotate_and_cover_the_whole_list(monkeypatch) -> None:
-    from app.core.config import settings
     from workers import tasks
 
-    monkeypatch.setattr(settings, "scraper_target_models", [f"m/{i}" for i in range(20)])
-    monkeypatch.setattr(settings, "scraper_models_per_run", 5)
-    turns = [tasks.models_for_run(now=turn * 6 * 3600) for turn in range(4)]
-    assert {model for turn in turns for model in turn} == set(settings.scraper_target_models)
-    assert tasks.models_for_run(now=0) == tasks.models_for_run(now=6 * 3600 - 1)
+    models = [f"m/{i}" for i in range(20)]
+    turns = [tasks.models_for_run(models, size=5, now=turn * 6 * 3600) for turn in range(4)]
+    assert {model for turn in turns for model in turn} == set(models)
+    assert tasks.models_for_run(models, size=5, now=0) == tasks.models_for_run(
+        models, size=5, now=6 * 3600 - 1
+    )
 
 
 def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
@@ -629,11 +629,18 @@ def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
         lambda source, url: {"description": "Motorschaden, nicht fahrbereit.", "co2_g_km": 139.0},
     )
     assert tasks.enrich_listing_text(listing_id)["deal_eligible"] is False
+    co2_of_the_ad = (
+        select(ListingSnapshot.raw_data["co2_g_km"].astext)
+        .where(ListingSnapshot.listing_id == listing_id)
+        .order_by(ListingSnapshot.id.desc())
+        .limit(1)
+    )
 
     with Session(engine) as db:
         listing = db.get(Listing, listing_id)
         assert listing.text_signals["has_problem"] is True
         assert float(listing.vehicle.co2_g_km) == 139.0
+        assert db.scalar(co2_of_the_ad) == "139.0"
         # Ya leído con esta versión: no se vuelve a pedir.
         assert tasks.pending_text_ids(db, 10) == []
 
@@ -641,6 +648,7 @@ def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
 def test_enrich_keeps_the_ad_pending_when_the_site_blocks(monkeypatch) -> None:
     from app.db.session import engine
     from app.models import Listing
+    from app.services.detail_text import DetailBlockedError
     from workers import tasks
 
     listing_id = _make_committed_listing({})
@@ -648,12 +656,18 @@ def test_enrich_keeps_the_ad_pending_when_the_site_blocks(monkeypatch) -> None:
         db.get(Listing, listing_id).url = "https://example.test/1"
         db.commit()
 
-    def _blocked(source, url):
-        request = httpx.Request("GET", url)
-        raise httpx.HTTPStatusError("403", request=request, response=httpx.Response(403, request=request))
+    asked = []
 
+    def _blocked(source, url):
+        asked.append(url)
+        raise DetailBlockedError(source)
+
+    monkeypatch.setattr(tasks, "_blocked_until", {})
     monkeypatch.setattr(tasks, "fetch_listing_detail", _blocked)
     assert tasks.enrich_listing_text(listing_id)["status"] == "blocked"
+    # Mientras dura la pausa no se vuelve a pedir nada a ese portal.
+    assert tasks.enrich_listing_text(listing_id)["status"] == "blocked"
+    assert len(asked) == 1
     with Session(engine) as db:
         assert tasks.pending_text_ids(db, 10) == [listing_id]
 
@@ -681,7 +695,7 @@ def test_photos_are_only_downloaded_when_cv_is_enabled(monkeypatch, cv_enabled: 
     monkeypatch.setattr(tasks.settings, "cv_enabled", cv_enabled)
     monkeypatch.setattr(tasks, "SessionLocal", lambda: SimpleNamespace(commit=lambda: None, close=lambda: None))
     monkeypatch.setattr(tasks, "ingest_listings", lambda *_: IngestResult(changed_listing_ids=[7]))
-    monkeypatch.setattr(tasks, "_publish_last_run", lambda *_: None)
+    monkeypatch.setattr(tasks, "publish_last_run", lambda *_: None)
     monkeypatch.setattr(tasks.download_listing_images, "delay", photos.append)
     monkeypatch.setattr(tasks.enrich_listing_text, "delay", texts.append)
 
@@ -729,7 +743,9 @@ def test_spain_is_searched_in_depth_without_repeating_cars(monkeypatch) -> None:
     assert result["listings_created"] == 4
     assert calls[0]["country_codes"] == ["E"]
     assert calls[0]["max_pages"] == settings.scraper_spain_pages
-    turns = [tasks.models_for_run(now=t * 6 * 3600, size=2) for t in range(10)]
+    turns = [
+        tasks.models_for_run(settings.scraper_target_models, size=2, now=t * 6 * 3600) for t in range(10)
+    ]
     assert {model for turn in turns for model in turn} == set(settings.scraper_target_models)
 
 

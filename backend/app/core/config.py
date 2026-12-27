@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -63,6 +64,39 @@ class Settings(BaseSettings):
     scraper_spain_models_per_run: int = 2
     scraper_spain_pages: int = 40
 
+    # coches.net: familias ("marca/familia", como en su dirección). Bloquea al pedir más
+    # de unas 5 páginas seguidas: se va despacio, y la lista entera tarda cinco días.
+    coches_net_target_models: list[str] = [
+        "volkswagen/golf",
+        "bmw/serie_3",
+        "audi/a4",
+        "mercedes-benz/clase_c",
+        "volkswagen/passat",
+        "audi/a3",
+        "bmw/serie_5",
+        "mercedes-benz/clase_e",
+        "volkswagen/tiguan",
+        "audi/q5",
+        "bmw/x3",
+        "mercedes-benz/clase_a",
+        "volvo/xc60",
+        "skoda/octavia",
+        "mini/mini",
+        "porsche/macan",
+        "bmw/serie_1",
+        "audi/a6",
+        "ford/focus",
+        "volkswagen/polo",
+    ]
+    coches_net_pages: int = 4
+    # Fichas de coches.net que se leen por turno, por el mismo motivo.
+    coches_net_details_per_run: int = 5
+
+    # Margen neto mínimo (€) para llamar oportunidad a un coche: por debajo no compensa
+    # el trabajo ni el riesgo de equivocarse en el precio.
+    # Si cambia, cambiar también el texto de «Solo oportunidades» en `FilterForm.tsx`.
+    min_net_margin: float = 500.0
+
     # Clave compartida de los endpoints internos POST /internal/* (no públicos).
     internal_api_key: str = "dev-internal-key-change-me"
 
@@ -123,11 +157,19 @@ class Settings(BaseSettings):
     def validate_production_secrets(self) -> "Settings":
         """No permitir arrancar producción con las credenciales de desarrollo."""
         if self.environment.lower() in {"production", "prod"}:
-            if self.secret_key == "dev-secret-change-me":
-                raise ValueError("SECRET_KEY debe configurarse en producción")
-            if self.internal_api_key == "dev-internal-key-change-me":
-                raise ValueError("INTERNAL_API_KEY debe configurarse en producción")
+            self.require_own_secrets()
         return self
+
+    def require_own_secrets(self) -> None:
+        """Las claves de desarrollo están publicadas en el repositorio."""
+        if self.secret_key == "dev-secret-change-me":
+            raise ValueError("SECRET_KEY debe configurarse en producción")
+        if self.internal_api_key == "dev-internal-key-change-me":
+            raise ValueError("INTERNAL_API_KEY debe configurarse en producción")
+
+    @property
+    def uses_remote_database(self) -> bool:
+        return urlsplit(self.database_url).hostname not in {"localhost", "127.0.0.1", "::1", "db"}
 
 
 @lru_cache

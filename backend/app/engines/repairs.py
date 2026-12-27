@@ -1,7 +1,6 @@
 """Coste orientativo de reparar los desperfectos que declara el vendedor.
 
-Los importes son los de la tabla `repair_estimates` (versión ES_2026). Solo
-cubren estética: las averías excluyen al coche. Los daños vistos en fotos no
+Solo cubre estética: las averías excluyen al coche. Los daños vistos en fotos no
 cuentan: el detector se equivoca a veces y solo sirve de aviso.
 """
 

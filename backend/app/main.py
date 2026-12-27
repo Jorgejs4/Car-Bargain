@@ -9,6 +9,11 @@ from app.api.routes.users import router as users_router
 from app.api.routes.vehicles import router as vehicles_router
 from app.core.config import settings
 
+# `ENVIRONMENT` se puede olvidar o escribir mal; la base de datos no engaña. Sin esto,
+# cualquiera podría firmar sesiones con la clave de desarrollo.
+if settings.uses_remote_database:
+    settings.require_own_secrets()
+
 app = FastAPI(
     title=settings.app_name,
     version="0.2.0",

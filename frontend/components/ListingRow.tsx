@@ -13,6 +13,7 @@ import {
   fmtKm,
   fmtMoney,
   fuelLabel,
+  onSaleLabel,
   problemLabel,
   sourceLabel,
   transmissionLabel,
@@ -62,11 +63,13 @@ export function ListingRow({ listing }: { listing: ListingListItem }) {
         <p className="mt-auto text-sm text-muted">
           {sourceLabel(listing.source)}
           {listing.country && `, ${countryName(listing.country)}`}
+          {!listing.is_historical && `. ${onSaleLabel(listing)}`}
         </p>
       </div>
 
       <div className="px-1 pb-1 sm:px-0 xl:border-l xl:border-line xl:py-1 xl:pr-2 xl:pl-5">
         <p className="font-display text-3xl leading-none font-semibold">{fmtMoney(listing.price, listing.currency)}</p>
+        {listing.price_drop != null && <p className="mt-2"><Tag tone="good">Ha bajado {fmtMoney(listing.price_drop, listing.currency)}</Tag></p>}
         {!listing.is_historical && <div className="mt-3"><ResaleMargin listing={listing} /></div>}
       </div>
     </article>

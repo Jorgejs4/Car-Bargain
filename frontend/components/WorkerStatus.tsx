@@ -3,12 +3,26 @@
 import { useCallback, useEffect, useState } from "react";
 import { API_BASE_URL } from "@/lib/api";
 import { buttonSecondary, DataList, DataRow, Notice, Panel } from "@/components/ui";
+import { fmtDateTime, sourceLabel } from "@/lib/format";
+
+interface LastRun {
+  finished_at: string | null;
+  listings: number | null;
+  listings_created: number | null;
+  error: string | null;
+}
 
 interface WorkerData {
   online: boolean;
-  active: Record<string, number>;
-  queued: Record<string, number>;
-  scheduled: Record<string, number>;
+  last_activity_at: string | null;
+  sources: Record<string, LastRun | null>;
+}
+
+function runLabel(run: LastRun | null): string {
+  if (!run?.finished_at) return "Sin búsquedas en los últimos 7 días";
+  const when = fmtDateTime(run.finished_at);
+  if (run.error) return `Falló el ${when}. El portal puede haberla bloqueado`;
+  return `${run.listings ?? 0} anuncios, ${run.listings_created ?? 0} nuevos, el ${when}`;
 }
 
 export function WorkerStatus() {
@@ -37,37 +51,27 @@ export function WorkerStatus() {
 
   return (
     <div className="space-y-4">
-      {error && <Notice tone="bad">La API no responde. Inténtalo de nuevo dentro de unos segundos.</Notice>}
-      {loading && !data && <Notice>Preguntando al proceso. Puede tardar unos 10 segundos.</Notice>}
+      {error && <Notice tone="bad">No se puede consultar el estado. Inténtalo de nuevo dentro de unos segundos.</Notice>}
+      {loading && !data && <Notice>Consultando el estado.</Notice>}
       {data && !error && (
         <Notice tone={data.online ? "good" : "warn"}>
-          {data.online
-            ? "El proceso está en marcha."
-            : "El proceso no ha contestado a tiempo. Puede estar en marcha: vuelve a comprobarlo dentro de un minuto."}
+          {data.last_activity_at
+            ? `${data.online ? "El proceso está en marcha" : "El proceso lleva demasiado tiempo parado"}. Última actividad: ${fmtDateTime(data.last_activity_at)}.`
+            : "El proceso no ha dado señales en los últimos 7 días."}
         </Notice>
       )}
       <button type="button" onClick={() => void refresh()} disabled={loading} className={buttonSecondary}>
         {loading ? "Comprobando…" : "Comprobar de nuevo"}
       </button>
-      {data?.online && (
-        <>
-          <Tasks title="En ejecución" tasks={data.active} empty="Ninguna tarea en ejecución." />
-          <Tasks title="En espera" tasks={{ ...data.queued, ...data.scheduled }} empty="Ninguna tarea en espera." />
-        </>
+      {data && !error && (
+        <Panel title="Última búsqueda en cada portal">
+          <DataList>
+            {Object.entries(data.sources ?? {}).map(([source, run]) => (
+              <DataRow key={source} label={sourceLabel(source)}>{runLabel(run)}</DataRow>
+            ))}
+          </DataList>
+        </Panel>
       )}
     </div>
-  );
-}
-
-function Tasks({ title, tasks, empty }: { title: string; tasks: Record<string, number>; empty: string }) {
-  const entries = Object.entries(tasks);
-  return (
-    <Panel title={title}>
-      {entries.length ? (
-        <DataList>{entries.map(([name, count]) => <DataRow key={name} label={name}>{count}</DataRow>)}</DataList>
-      ) : (
-        <p className="text-sm text-muted">{empty}</p>
-      )}
-    </Panel>
   );
 }

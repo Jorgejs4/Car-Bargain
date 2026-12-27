@@ -1,4 +1,4 @@
-import type { ListingStatus } from "@/lib/api";
+import type { ListingListItem, ListingStatus } from "@/lib/api";
 
 export function fmtMoney(value: number | null | undefined, currency: string | null = "EUR"): string {
   if (value == null) return "Sin dato";
@@ -29,6 +29,17 @@ export function fmtDate(iso: string): string {
     month: "short",
     timeZone: "Europe/Madrid",
   });
+}
+
+/** «Publicado hace 12 días», o «Visto» si el portal no da la fecha de publicación. */
+export function onSaleLabel(listing: Pick<ListingListItem, "status" | "days_on_sale" | "published_at">): string {
+  const { status, days_on_sale: days, published_at } = listing;
+  const time = days === 1 ? "1 día" : `${days.toLocaleString("es-ES", { useGrouping: "always" })} días`;
+  // Sin ver no quiere decir vendido ni retirado: solo se sabe hasta cuándo se vio.
+  if (status === "STALE") return `A la venta al menos ${time}`;
+  if (status !== "ACTIVE") return `Estuvo ${time} a la venta`;
+  const verb = published_at ? "Publicado" : "Visto por primera vez";
+  return days === 0 ? `${verb} hoy` : `${verb} hace ${time}`;
 }
 
 const FUEL_LABELS: Record<string, string> = {

@@ -7,11 +7,13 @@ filtros de precio/km operan sobre el último snapshot de cada listing.
 
 import math
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import asc, desc, func, or_, select
+from sqlalchemy import Float, Integer, asc, case, cast, desc, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import settings
 from app.models import Listing, ListingSnapshot, ListingStatus, Vehicle
 from app.schemas.listing_event import ListingEventRead
 from app.schemas.listing_snapshot import ListingSnapshotRead
@@ -21,12 +23,50 @@ from app.schemas.vehicle import VehicleRead
 PAGE_SIZE_DEFAULT = 20
 PAGE_SIZE_MAX = 100
 
+# El vehículo emparejado agrupa anuncios de hasta un año y un kW de diferencia, con
+# versiones y emisiones distintas: lo que dice el propio anuncio manda.
+_OWN_FIELDS = {
+    "variant": None,
+    "year": Integer,
+    "fuel": None,
+    "transmission": None,
+    "power_kw": Float,
+    "co2_g_km": Float,
+}
+
+
+def own_field(raw_data, name: str):
+    """Dato del coche según su anuncio; si no lo trae, el del vehículo emparejado."""
+    own, column, kind = raw_data[name].astext, getattr(Vehicle, name), _OWN_FIELDS[name]
+    return func.coalesce(cast(own, kind), cast(column, kind)) if kind else func.coalesce(own, column)
+
+
+_MAX_DAYS_ON_SALE = 36_500  # un número mayor desbordaría la fecha
+
+
+def _on_sale_since():
+    """Publicación según el portal; si no la da, la primera vez que se vio."""
+    return func.coalesce(Listing.published_at, Listing.first_seen_at)
+
+
+def _on_sale_until():
+    """Un anuncio que ya no está activo dejó de contar cuando se vio por última vez."""
+    return case((Listing.status == ListingStatus.ACTIVE, func.now()), else_=Listing.last_seen_at)
+
+
+def _price_drop(latest):
+    return Listing.initial_price - latest.c.price
+
+
 _SORT_COLUMNS = {
+    "net_margin": lambda latest: Listing.net_margin,
+    "days_on_sale": lambda latest: _on_sale_until() - _on_sale_since(),
+    "price_drop": _price_drop,
     "margin": lambda latest: Listing.margin,
     "roi": lambda latest: Listing.roi,
     "price": lambda latest: latest.c.price,
     "mileage": lambda latest: latest.c.mileage,
-    "year": lambda latest: Vehicle.year,
+    "year": lambda latest: own_field(latest.c.raw_data, "year"),
     "last_seen": lambda latest: Listing.last_seen_at,
     "bargain": lambda latest: Listing.bargain_score,
     "absolute_margin": lambda latest: Listing.absolute_margin,
@@ -35,17 +75,21 @@ _SORT_COLUMNS = {
 }
 
 
-def _latest_snapshots_subquery():
+def latest_snapshots():
     """Último snapshot por listing (DISTINCT ON listing_id, ordenado por scraped_at desc)."""
     return (
         select(ListingSnapshot)
         .distinct(ListingSnapshot.listing_id)
-        .order_by(ListingSnapshot.listing_id, ListingSnapshot.scraped_at.desc())
+        .order_by(
+            ListingSnapshot.listing_id,
+            ListingSnapshot.scraped_at.desc(),
+            ListingSnapshot.id.desc(),
+        )
         .subquery()
     )
 
 
-def _build_conditions(
+def build_conditions(
     latest,
     *,
     brand=None,
@@ -72,6 +116,10 @@ def _build_conditions(
     min_absolute_margin=None,
     min_cross_border_margin=None,
     min_margin=None,
+    min_net_margin=None,
+    only_opportunities=False,
+    min_days_on_sale=None,
+    price_dropped=False,
 ):
     conditions = []
     if vehicle_id is not None:
@@ -81,7 +129,13 @@ def _build_conditions(
     if model:
         conditions.append(Vehicle.model.ilike(f"%{model}%"))
     if variant:
-        conditions.append(Vehicle.variant.ilike(f"%{variant}%"))
+        # El desplegable ofrece las versiones de los vehículos, no las de cada anuncio.
+        conditions.append(
+            or_(
+                Vehicle.variant.ilike(f"%{variant}%"),
+                latest.c.raw_data["variant"].astext.ilike(f"%{variant}%"),
+            )
+        )
     # Un coche anunciado en varias ciudades sale una sola vez.
     conditions.append(Listing.duplicate_of_id.is_(None))
     if country:
@@ -95,13 +149,13 @@ def _build_conditions(
     if mileage_min is not None:
         conditions.append(latest.c.mileage >= mileage_min)
     if year_min is not None:
-        conditions.append(Vehicle.year >= year_min)
+        conditions.append(own_field(latest.c.raw_data, "year") >= year_min)
     if year_max is not None:
-        conditions.append(Vehicle.year <= year_max)
+        conditions.append(own_field(latest.c.raw_data, "year") <= year_max)
     if fuel:
-        conditions.append(Vehicle.fuel == fuel)
+        conditions.append(own_field(latest.c.raw_data, "fuel") == fuel)
     if transmission:
-        conditions.append(Vehicle.transmission == transmission)
+        conditions.append(own_field(latest.c.raw_data, "transmission") == transmission)
     if seller_type:
         conditions.append(Listing.seller_type == seller_type)
     if status is not None:
@@ -150,6 +204,17 @@ def _build_conditions(
         conditions.append(Listing.cross_border_margin >= min_cross_border_margin)
     if min_margin is not None:
         conditions.append(Listing.margin >= min_margin)
+    if min_net_margin is not None:
+        conditions.append(Listing.net_margin >= min_net_margin)
+    if only_opportunities:
+        conditions.append(Listing.net_margin >= settings.min_net_margin)
+    if min_days_on_sale is not None:
+        conditions.append(
+            _on_sale_until() - _on_sale_since()
+            >= timedelta(days=min(int(min_days_on_sale), _MAX_DAYS_ON_SALE))
+        )
+    if price_dropped:
+        conditions.append(_price_drop(latest) > 0)
     return conditions
 
 
@@ -172,11 +237,17 @@ def _item(
     mileage,
     title,
     condition_signals,
-    raw_data=None,
+    image_urls,
+    own: dict,
 ) -> dict:
     """Monta una fila de lista a partir del listing, su vehículo y su último snapshot."""
-    image_urls = (raw_data or {}).get("image_urls") or []
     comparison_count = _comparables(listing)
+    since = listing.published_at or listing.first_seen_at
+    # Uno retirado dejó de estar a la venta la última vez que se vio.
+    until = datetime.now(timezone.utc)
+    if listing.status != ListingStatus.ACTIVE and listing.last_seen_at:
+        until = listing.last_seen_at
+    drop = listing.initial_price - price if listing.initial_price is not None and price is not None else 0
     if listing.is_historical:
         archive_reason = "Anuncio procedente de histórico"
     elif listing.status == ListingStatus.SOLD:
@@ -199,16 +270,12 @@ def _item(
         "brand": vehicle.brand if vehicle else None,
         "model": vehicle.model if vehicle else None,
         "generation": vehicle.generation if vehicle else None,
-        "variant": vehicle.variant if vehicle else None,
-        "year": vehicle.year if vehicle else None,
-        "fuel": vehicle.fuel if vehicle else None,
-        "transmission": vehicle.transmission if vehicle else None,
-        "power_kw": vehicle.power_kw if vehicle else None,
+        **{name: own[name] for name in _OWN_FIELDS if name != "co2_g_km"},
         "title": title,
         "price": price,
         "currency": currency,
         "mileage": mileage,
-        "image_urls": [str(url) for url in image_urls if url],
+        "image_urls": [str(url) for url in image_urls or [] if url],
         "comparison_count": comparison_count,
         "archive_reason": archive_reason,
         "condition_signals": condition_signals,
@@ -222,12 +289,17 @@ def _item(
         "predicted_price_es": listing.predicted_price_es,
         "cross_border_margin": listing.cross_border_margin,
         "margin": listing.margin,
+        "net_margin": listing.net_margin,
         "roi": listing.roi,
         "cross_border_score": listing.cross_border_score,
         "estimated_import_cost": listing.estimated_import_cost,
         "total_cost_es": listing.total_cost_es,
         "first_seen_at": listing.first_seen_at,
         "last_seen_at": listing.last_seen_at,
+        "published_at": listing.published_at,
+        "days_on_sale": max((until - since).days, 0),
+        "initial_price": listing.initial_price,
+        "price_drop": drop if drop > 0 else None,
     }
 
 
@@ -246,7 +318,7 @@ def list_listings(
     dashboard: no mezclar datos live con históricos). Pasar `status=None` para
     incluir cualquier estado, o `is_historical=True` para el archivo histórico.
     """
-    latest = _latest_snapshots_subquery()
+    latest = latest_snapshots()
     base = (
         select(
             Listing,
@@ -256,36 +328,45 @@ def list_listings(
             latest.c.mileage,
             latest.c.title,
             latest.c.condition_signals,
-            latest.c.raw_data,
+            latest.c.raw_data["image_urls"].label("image_urls"),
+            *(own_field(latest.c.raw_data, name).label(name) for name in _OWN_FIELDS),
         )
         .outerjoin(latest, latest.c.listing_id == Listing.id)
         .outerjoin(Vehicle, Vehicle.id == Listing.vehicle_id)
-        .where(*_build_conditions(latest, **filters))
+        .where(*build_conditions(latest, **filters))
     )
-
-    total = session.scalar(select(func.count()).select_from(base.subquery())) or 0
 
     sort_col_fn = _SORT_COLUMNS.get(sort_by, _SORT_COLUMNS["last_seen"])
     sort_col = sort_col_fn(latest)
     order_clause = desc(sort_col) if sort_order == "desc" else asc(sort_col)
+    # El total viaja con las filas: la base está en otro continente y cada consulta
+    # suelta cuesta unos 90 ms.
     rows = session.execute(
-        base.order_by(order_clause.nullslast(), Listing.id.desc())
+        base.add_columns(func.count().over().label("total"))
+        .order_by(order_clause.nullslast(), Listing.id.desc())
         .limit(page_size)
         .offset((page - 1) * page_size)
     ).all()
+    if rows:
+        total = rows[0].total
+    elif page > 1:  # página fuera de rango: sin filas no hay total
+        total = session.scalar(select(func.count()).select_from(base.subquery())) or 0
+    else:
+        total = 0
 
     items = [
         _item(
-            listing,
-            vehicle,
-            price=price,
-            currency=currency,
-            mileage=mileage,
-            title=title,
-            condition_signals=condition_signals,
-            raw_data=raw_data,
+            row.Listing,
+            row.Vehicle,
+            price=row.price,
+            currency=row.currency,
+            mileage=row.mileage,
+            title=row.title,
+            condition_signals=row.condition_signals,
+            image_urls=row.image_urls,
+            own=row._mapping,
         )
-        for listing, vehicle, price, currency, mileage, title, condition_signals, raw_data in rows
+        for row in rows
     ]
     return items, int(total)
 
@@ -305,7 +386,12 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
     if listing is None:
         return None
 
-    latest = max(listing.snapshots, key=lambda s: s.scraped_at, default=None)
+    latest = max(listing.snapshots, key=lambda s: (s.scraped_at, s.id), default=None)
+    raw_data = (latest.raw_data if latest else None) or {}
+    own = {
+        name: raw_data[name] if raw_data.get(name) is not None else getattr(listing.vehicle, name, None)
+        for name in _OWN_FIELDS
+    }
     data = _item(
         listing,
         listing.vehicle,
@@ -314,9 +400,12 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
         mileage=latest.mileage if latest else None,
         title=latest.title if latest else None,
         condition_signals=latest.condition_signals if latest else None,
-        raw_data=latest.raw_data if latest else None,
+        image_urls=raw_data.get("image_urls"),
+        own=own,
     )
-    data["vehicle"] = VehicleRead.model_validate(listing.vehicle).model_dump() if listing.vehicle else None
+    data["vehicle"] = (
+        VehicleRead.model_validate(listing.vehicle).model_dump() | own if listing.vehicle else None
+    )
     data["current_snapshot"] = (
         ListingSnapshotRead.model_validate(latest).model_dump() if latest else None
     )
@@ -334,6 +423,7 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
     ]
 
     data["market_analysis"] = listing.market_analysis
+    data["also_listed_in"] = _also_listed_in(session, listing)
 
     # Import breakdown para listings no-ES
     from app.engines.import_costs import estimate_import
@@ -343,8 +433,9 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
             source_country=listing.country,
             target_country="ES",
             price_eur=float(latest.price),
-            co2_g_km=listing.vehicle.co2_g_km if listing.vehicle else None,
-            fuel=listing.vehicle.fuel if listing.vehicle else None,
+            co2_g_km=float(own["co2_g_km"]) if own["co2_g_km"] is not None else None,
+            fuel=own["fuel"],
+            year=own["year"],
         )
         data["import_breakdown"] = {
             "source_country": estimate.source_country,
@@ -363,6 +454,22 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
         data["market"] = market
 
     return data
+
+
+def _also_listed_in(session: Session, listing: Listing) -> list[dict]:
+    """Otros países donde se anuncia este mismo coche, con un enlace de cada uno."""
+    shown = listing.duplicate_of_id or listing.id
+    rows = session.execute(
+        select(Listing.country, Listing.id, Listing.url)
+        .distinct(Listing.country)
+        .where(
+            or_(Listing.id == shown, Listing.duplicate_of_id == shown),
+            Listing.status == ListingStatus.ACTIVE,
+            Listing.country != listing.country,
+        )
+        .order_by(Listing.country, Listing.id)
+    )
+    return [{"country": country, "id": id_, "url": url} for country, id_, url in rows]
 
 
 def vehicle_detail(session: Session, vehicle_id: int) -> dict | None:
@@ -423,7 +530,7 @@ def vehicle_market(session: Session, vehicle_id: int) -> dict | None:
     if session.get(Vehicle, vehicle_id) is None:
         return None
 
-    latest = _latest_snapshots_subquery()
+    latest = latest_snapshots()
     rows = session.execute(
         select(latest.c.price, latest.c.currency)
         .join(Listing, Listing.id == latest.c.listing_id)
@@ -486,17 +593,21 @@ def list_brands(session: Session, *, q: str | None = None) -> list[str]:
     )
     if q:
         query = query.where(Vehicle.brand.ilike(f"%{q}%"))
-    # Una sola entrada por marca, prefiriendo la que no va toda en mayúsculas.
-    brands: dict[str, str] = {}
-    for brand in session.scalars(query):
-        if brands.get(brand.lower(), "").isupper() or brand.lower() not in brands:
-            brands[brand.lower()] = brand
-    return [brands[key] for key in sorted(brands)]
+    return _one_spelling(session.scalars(query))
+
+
+def _one_spelling(names) -> list[str]:
+    """Una sola entrada por nombre, prefiriendo la que no va toda en mayúsculas."""
+    kept: dict[str, str] = {}
+    for name in names:
+        if kept.get(name.lower(), "").isupper() or name.lower() not in kept:
+            kept[name.lower()] = name
+    return [kept[key] for key in sorted(kept)]
 
 
 def list_models(session: Session, *, brand: str) -> list[str]:
     """Modelos distintos para una marca con listings ACTIVE no históricos."""
-    return (
+    return _one_spelling(
         session.scalars(
             select(Vehicle.model)
             .join(Listing, Listing.vehicle_id == Vehicle.id)
@@ -519,7 +630,7 @@ def list_variants(session: Session, *, brand: str, model: str) -> list[str]:
         .join(Listing, Listing.vehicle_id == Vehicle.id)
         .where(
             _same_brand(brand),
-            Vehicle.model == model,
+            func.lower(Vehicle.model) == model.lower(),
             Listing.status == ListingStatus.ACTIVE,
             Listing.is_historical.is_(False),
             Vehicle.variant.is_not(None),

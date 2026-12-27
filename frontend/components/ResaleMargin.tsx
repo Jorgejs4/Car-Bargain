@@ -2,19 +2,19 @@ import type { ListingListItem } from "@/lib/api";
 import { fmtMoney, fmtPercent } from "@/lib/format";
 import { ValueBar } from "@/components/ValueBar";
 
-/** La cuenta de la compraventa: venta en España - compra - importación = margen. */
+/** La cuenta de la compraventa: venta en España - compra - importación = margen bruto; menos gastos = neto. */
 export function ResaleMargin({ listing }: { listing: ListingListItem }) {
-  const { price, margin, roi, predicted_price_es: sale } = listing;
+  const { price, margin, net_margin: net, roi, predicted_price_es: sale } = listing;
   if (price == null) return <p className="text-sm text-muted">Sin precio, no se puede calcular el margen.</p>;
 
   const importCost = listing.country === "ES" ? null : listing.estimated_import_cost;
-  const known = margin != null && sale != null;
+  const known = margin != null && net != null && sale != null;
   return (
     <div className="space-y-3">
       {known ? (
-        <p className={`font-semibold ${margin > 0 ? "text-save" : "text-muted"}`}>
-          {margin > 0 ? `${fmtMoney(margin)} de margen` : margin < 0 ? `Perderías ${fmtMoney(-margin)}` : "Sin margen"}
-          {margin > 0 && roi != null && ` (${fmtPercent(roi)} de lo invertido)`}
+        <p className={`font-semibold ${net > 0 ? "text-save" : "text-muted"}`}>
+          {net > 0 ? `${fmtMoney(net)} de margen neto` : net < 0 ? `Perderías ${fmtMoney(-net)}` : "Sin margen"}
+          {net > 0 && roi != null && ` (${fmtPercent(roi)} de lo invertido)`}
         </p>
       ) : (
         <p className="text-sm text-muted">
@@ -23,12 +23,13 @@ export function ResaleMargin({ listing }: { listing: ListingListItem }) {
             : "Sin margen calculado: hay que comprobar antes el anuncio."}
         </p>
       )}
-      {known && margin > 0 && (
+      {known && net > 0 && (
         <ValueBar
           parts={[
             { label: "Compra", value: price, kind: "price" },
             { label: "Importación", value: importCost ?? 0, kind: "cost" },
-            { label: "Margen", value: margin, kind: "margin" },
+            { label: "IVA y gastos de reventa", value: margin - net, kind: "resale" },
+            { label: "Margen neto", value: net, kind: "margin" },
           ]}
         />
       )}
@@ -36,6 +37,8 @@ export function ResaleMargin({ listing }: { listing: ListingListItem }) {
         {sale != null && <Row label="Venta prudente en España" value={sale} />}
         <Row label="Compra" value={-price} swatch="bg-chart-price" />
         {importCost != null && <Row label="Importación" value={-importCost} swatch="bg-chart-cost" />}
+        {known && <Row label="Margen bruto" value={margin} />}
+        {known && <Row label="IVA y gastos de reventa" value={net - margin} swatch="bg-chart-cost/50" />}
       </dl>
     </div>
   );

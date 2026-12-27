@@ -82,6 +82,7 @@ def make_snapshot(
     description=None,
     condition_signals=None,
     scraped_at=None,
+    raw_data=None,
 ):
     snapshot = ListingSnapshot(
         listing_id=listing.id,
@@ -92,6 +93,7 @@ def make_snapshot(
         title=title,
         description=description,
         condition_signals=condition_signals,
+        raw_data=raw_data,
     )
     db.add(snapshot)
     db.flush()

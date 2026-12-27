@@ -1,27 +1,37 @@
-"""Motor de alertas (Fase 10): evalúa listings ACTIVE contra las preferencias.
+"""Motor de alertas (Fase 10): avisa de anuncios ACTIVE que interesan a una cuenta.
 
-Un listing genera notificación solo si cumple TODOS los filtros configurados
-(presupuesto, rentabilidad, técnicos, región). Dedupe por `(preference_id,
-listing_id)`: un deal nuevo se notifica una vez.
+- Preferencias: el anuncio cumple TODOS los filtros configurados (presupuesto,
+  rentabilidad, técnicos, región). Sin filtros, solo oportunidades.
+- Búsquedas guardadas: coches que aparecen o cambian de precio después de guardarla.
+- Favoritos: bajadas de precio.
+
+Búsquedas y favoritos avisan una vez por coche y precio, aunque encaje en varias; las
+preferencias, solo de los coches de los que aún no se ha avisado.
 """
 
 import logging
 from dataclasses import dataclass
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.orm import Session, defer
 
+from app.core.config import settings
 from app.models import (
     AlertPreference,
+    FavoriteListing,
     Listing,
-    ListingSnapshot,
+    ListingEvent,
+    ListingEventType,
     ListingStatus,
     Notification,
     NotificationStatus,
+    SavedSearch,
     Vehicle,
 )
 from app.services.deal_filters import is_clean_deal
+from app.services.listings_query import build_conditions, latest_snapshots, own_field
+from app.services.saved_search import search_filters
 
 logger = logging.getLogger(__name__)
 
@@ -46,8 +56,13 @@ class EvalResult:
 
 @dataclass(frozen=True)
 class LatestPrice:
+    """Lo que dice el propio anuncio; el vehículo emparejado puede diferir un poco."""
+
     price: Decimal | None
     mileage: int | None
+    year: int | None = None
+    fuel: str | None = None
+    transmission: str | None = None
 
 
 def _matches(pref: AlertPreference, li: Listing, vehicle: Vehicle | None, snap: LatestPrice | None) -> bool:
@@ -69,7 +84,7 @@ def _matches(pref: AlertPreference, li: Listing, vehicle: Vehicle | None, snap: 
 
     if (
         pref.min_profit is not None
-        and (li.margin is None or li.margin < pref.min_profit)
+        and (li.net_margin is None or li.net_margin < pref.min_profit)
     ):
         return False
     if pref.min_roi is not None and (li.roi is None or li.roi < pref.min_roi):
@@ -89,9 +104,9 @@ def _matches(pref: AlertPreference, li: Listing, vehicle: Vehicle | None, snap: 
         brand = (vehicle.brand if vehicle else None) or ""
         if brand.lower() not in {b.lower() for b in pref.brands}:
             return False
-    if pref.fuel and (not vehicle or (vehicle.fuel or "").lower() != pref.fuel.lower()):
+    if pref.fuel and (snap.fuel or "").lower() != pref.fuel.lower():
         return False
-    if pref.transmission and (not vehicle or (vehicle.transmission or "").lower() != pref.transmission.lower()):
+    if pref.transmission and (snap.transmission or "").lower() != pref.transmission.lower():
         return False
     if (
         pref.max_mileage is not None
@@ -100,7 +115,7 @@ def _matches(pref: AlertPreference, li: Listing, vehicle: Vehicle | None, snap: 
         return False
     if (
         pref.year_min is not None
-        and (vehicle is None or vehicle.year is None or vehicle.year < pref.year_min)
+        and (snap.year is None or snap.year < pref.year_min)
     ):
         return False
 
@@ -109,17 +124,18 @@ def _matches(pref: AlertPreference, li: Listing, vehicle: Vehicle | None, snap: 
     return not (pref.region == "EU" and (li.country or "") not in _EU_COUNTRIES)
 
 
-def _build_notification(pref: AlertPreference, li: Listing, vehicle: Vehicle | None, snap: LatestPrice) -> tuple[str, dict]:
+def _build_notification(li: Listing, vehicle: Vehicle | None, snap: LatestPrice) -> tuple[str, dict]:
     brand = vehicle.brand if vehicle else None
     model = vehicle.model if vehicle else None
     title = " ".join(p for p in (brand, model) if p) or f"Anuncio {li.id}"
     body = {
         "brand": brand,
         "model": model,
-        "year": vehicle.year if vehicle else None,
+        "year": snap.year,
         "country": li.country,
         "price": float(snap.price) if snap.price is not None else None,
         "margin": li.margin,
+        "net_margin": li.net_margin,
         "sale_value_es": li.predicted_price_es,
         "total_cost_es": li.total_cost_es,
         "text_signals": li.text_signals,
@@ -130,65 +146,166 @@ def _build_notification(pref: AlertPreference, li: Listing, vehicle: Vehicle | N
     return title, body
 
 
-def evaluate_alerts(session: Session, user_key: str) -> EvalResult:
-    """Evalúa todos los listings ACTIVE contra las preferencias del usuario."""
-    result = EvalResult()
+# Sin ninguno de estos filtros la cuenta no ha dicho qué busca: solo oportunidades.
+_FILTERS = (
+    "max_purchase_price", "max_total_cost", "min_profit", "min_roi", "min_bargain_score",
+    "max_risk_score", "brands", "fuel", "transmission", "max_mileage", "year_min", "region",
+)  # fmt: skip
 
+
+def ensure_preference(session: Session, user_key: str) -> AlertPreference:
     pref = session.scalar(select(AlertPreference).where(AlertPreference.user_key == user_key))
     if pref is None:
-        return result
+        pref = AlertPreference(user_key=user_key)
+        session.add(pref)
+        session.flush()
+    return pref
 
-    live = (Listing.status == ListingStatus.ACTIVE, Listing.is_historical.is_(False))
-    result.checked = session.scalar(select(func.count(Listing.id)).where(*live)) or 0
 
-    latest = (
-        select(ListingSnapshot.listing_id, ListingSnapshot.price, ListingSnapshot.mileage)
-        .distinct(ListingSnapshot.listing_id)
-        .order_by(ListingSnapshot.listing_id, ListingSnapshot.scraped_at.desc())
-        .subquery()
-    )
-    # La base filtra lo que nunca avisaría: solo viajan los anuncios limpios.
-    candidates = session.execute(
-        select(Listing, Vehicle, latest.c.price, latest.c.mileage)
+def _live_ads(session: Session, build_conditions) -> list[tuple[Listing, Vehicle | None, LatestPrice]]:
+    """Anuncios activos que cumplen lo pedido, con los datos de su último snapshot."""
+    latest = latest_snapshots()
+    rows = session.execute(
+        select(
+            Listing,
+            Vehicle,
+            latest.c.price,
+            latest.c.mileage,
+            *(own_field(latest.c.raw_data, name) for name in ("year", "fuel", "transmission")),
+        )
         .options(defer(Listing.market_analysis))
         .join(latest, latest.c.listing_id == Listing.id)
         .outerjoin(Vehicle, Vehicle.id == Listing.vehicle_id)
-        .where(
-            *live,
-            Listing.duplicate_of_id.is_(None),
-            Listing.needs_review.is_(False),
-            Listing.text_signals.contains({"deal_eligible": True}),
-        )
-    ).all()
-    already_notified = set(
-        session.scalars(
-            select(Notification.listing_id).where(Notification.preference_id == pref.id)
-        )
+        .where(Listing.status == ListingStatus.ACTIVE, *build_conditions(latest))
     )
+    return [(listing, vehicle, LatestPrice(*own)) for listing, vehicle, *own in rows]
 
-    for li, vehicle, price, mileage in candidates:
-        snap = LatestPrice(price=price, mileage=mileage)
-        if not _matches(pref, li, vehicle, snap):
-            continue
-        result.matched += 1
 
-        if li.id in already_notified:
-            result.deduped += 1
-            continue
+class _Notifier:
+    """Añade avisos a una cuenta sin repetir ninguno."""
 
-        title, body = _build_notification(pref, li, vehicle, snap)
-        if not pref.notify_web and not pref.notify_email:
-            continue
-        session.add(
+    def __init__(self, session: Session, pref: AlertPreference, result: EvalResult) -> None:
+        self._session, self._pref, self._result = session, pref, result
+        sent = session.execute(
+            select(Notification.listing_id, Notification.body["price"].astext).where(
+                Notification.preference_id == pref.id
+            )
+        )
+        # Precios de los que ya se ha avisado, por anuncio.
+        self._sent: dict[int, set[float | None]] = {}
+        for listing_id, price in sent:
+            self._sent.setdefault(listing_id, set()).add(float(price) if price else None)
+
+    def knows(self, listing: Listing) -> bool:
+        return listing.id in self._sent
+
+    def add(self, listing: Listing, vehicle: Vehicle | None, snap: LatestPrice, *, kind: str, **extra) -> None:
+        self._result.matched += 1
+        price = float(snap.price) if snap.price is not None else None
+        if self.knows(listing) and (kind == "deal" or price in self._sent[listing.id]):
+            self._result.deduped += 1
+            return
+        if not self._pref.notify_web and not self._pref.notify_email:
+            return
+        title, body = _build_notification(listing, vehicle, snap)
+        self._session.add(
             Notification(
-                preference_id=pref.id,
-                listing_id=li.id,
+                preference_id=self._pref.id,
+                listing_id=listing.id,
+                event="new" if kind == "deal" else f"price:{snap.price}",
                 title=title,
-                body=body,
+                body=body | {"kind": kind} | extra,
                 status=NotificationStatus.PENDING.value,
             )
         )
-        result.notified += 1
+        self._sent.setdefault(listing.id, set()).add(price)
+        self._result.notified += 1
+
+
+def _notify_deals(session: Session, pref: AlertPreference, notifier: _Notifier) -> None:
+    """Coches que cumplen las preferencias de la cuenta."""
+
+    def conditions(_latest):
+        # La base filtra lo que nunca avisaría: solo viajan los anuncios limpios.
+        yield Listing.is_historical.is_(False)
+        yield Listing.duplicate_of_id.is_(None)
+        yield Listing.needs_review.is_(False)
+        yield Listing.text_signals.contains({"deal_eligible": True})
+        if all(getattr(pref, name) in (None, []) for name in _FILTERS):
+            yield Listing.net_margin >= settings.min_net_margin
+
+    for listing, vehicle, snap in _live_ads(session, conditions):
+        if _matches(pref, listing, vehicle, snap):
+            notifier.add(listing, vehicle, snap, kind="deal")
+
+
+def _notify_searches(session: Session, searches: list[SavedSearch], notifier: _Notifier) -> None:
+    """Coches que han aparecido o cambiado de precio desde que se guardó la búsqueda."""
+    for search in searches:
+        repriced = exists().where(
+            ListingEvent.listing_id == Listing.id,
+            ListingEvent.event_type == ListingEventType.PRICE_CHANGED,
+            ListingEvent.event_timestamp > search.notify_since,
+        )
+        fresh = or_(Listing.first_seen_at > search.notify_since, repriced)
+        filters = search_filters(search.filters or {})
+        for listing, vehicle, snap in _live_ads(
+            session,
+            lambda latest, filters=filters, fresh=fresh: [
+                fresh,
+                *build_conditions(latest, status=ListingStatus.ACTIVE, **filters),
+            ],
+        ):
+            is_new = listing.first_seen_at > search.notify_since and not notifier.knows(listing)
+            notifier.add(listing, vehicle, snap, kind="search", search=search.name, is_new=is_new)
+
+
+def _notify_favorites(session: Session, user_key: str, notifier: _Notifier) -> None:
+    """Favoritos cuyo último cambio de precio ha sido una bajada."""
+    last_change = (
+        select(ListingEvent.listing_id, ListingEvent.old_value, ListingEvent.new_value)
+        .join(FavoriteListing, FavoriteListing.listing_id == ListingEvent.listing_id)
+        .where(
+            FavoriteListing.user_key == user_key,
+            ListingEvent.event_type == ListingEventType.PRICE_CHANGED,
+            ListingEvent.event_timestamp > FavoriteListing.created_at,
+        )
+        .distinct(ListingEvent.listing_id)
+        .order_by(
+            ListingEvent.listing_id, ListingEvent.event_timestamp.desc(), ListingEvent.id.desc()
+        )
+    )
+    drops = {
+        listing_id: Decimal(old["price"])
+        for listing_id, old, new in session.execute(last_change)
+        if Decimal(new["price"]) < Decimal(old["price"])
+    }
+    if not drops:
+        return
+    for listing, vehicle, snap in _live_ads(session, lambda _latest: [Listing.id.in_(drops)]):
+        old_price = float(drops[listing.id])
+        notifier.add(listing, vehicle, snap, kind="price_drop", old_price=old_price)
+
+
+def evaluate_alerts(session: Session, user_key: str) -> EvalResult:
+    """Avisos nuevos de una cuenta: sus preferencias, búsquedas guardadas y favoritos."""
+    result = EvalResult()
+    pref = ensure_preference(session, user_key)
+    searches = session.scalars(
+        select(SavedSearch).where(SavedSearch.user_key == user_key, SavedSearch.notify.is_(True))
+    ).all()
+    has_favorites = session.scalar(select(exists().where(FavoriteListing.user_key == user_key)))
+    result.checked = session.scalar(
+        select(func.count(Listing.id)).where(
+            Listing.status == ListingStatus.ACTIVE, Listing.is_historical.is_(False)
+        )
+    )
+    notifier = _Notifier(session, pref, result)
+    # De lo más concreto a lo más general: un coche avisa una vez, por su mejor motivo.
+    if has_favorites:
+        _notify_favorites(session, user_key, notifier)
+    _notify_searches(session, searches, notifier)
+    _notify_deals(session, pref, notifier)
 
     # La sesión no hace autoflush: sin esto, quien envía los emails no vería los avisos.
     session.flush()

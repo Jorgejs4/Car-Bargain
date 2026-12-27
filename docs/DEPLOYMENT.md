@@ -94,11 +94,17 @@ el worker gasta en reposo unos 3,9 millones.
 Variables necesarias: `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`,
 `INTERNAL_API_KEY`, `ENVIRONMENT`, `SCRAPER_SCHEDULER` y `CV_ENABLED`.
 
+Antes de publicar una versión con migraciones nuevas, aplicarlas en Neon: la API y el worker
+fallan si falta una columna. Orden: migración, API y worker, y por último la web. La última es
+`e8f1a3c5d7b9`; el margen neto aparece cuando el worker vuelve a valorar.
+
 Turnos (hora de Madrid): búsqueda, fichas y fotos a las 0, 6, 12 y 18 h;
 caducidad, valoración y alertas a las 1, 7, 13 y 19 h.
 
 Para comprobar que está vivo, abrir `/internal/worker-status` en la API: debe
-decir `"online": true` y `"workers": 1`.
+decir `"online": true`. El worker anota ahí su última actividad (como mucho cada 5
+minutos) y el resultado de la última búsqueda de cada portal; tras más de 6,5 horas
+sin trabajar sale `"online": false`.
 
 Un anuncio que no se vuelve a ver en 7 días (`STATUS_UNSEEN_STALE_DAYS`) pasa a
 `STALE` y deja de ofrecerse. No se marca `REMOVED`, porque las búsquedas por
@@ -117,13 +123,13 @@ latencia ni fuga de datos y es reproducible. Un proveedor local como Ollama se
 puede añadir después para enriquecer `highlights`, pero nunca debe ser el
 único filtro de seguridad.
 
-Un anuncio solo entra en la portada de chollos o en `Importar` cuando:
+Un anuncio solo entra en «Solo oportunidades» cuando:
 
 - tiene descripción de detalle guardada y analizada;
 - no tiene problema textual explícito;
 - no tiene daño visual confirmado;
 - no está marcado para revisión manual;
-- y supera el margen del motor correspondiente.
+- y deja un margen neto de al menos `MIN_NET_MARGIN` (500 €).
 
 Los anuncios sin descripción permanecen visibles en histórico/detalle como
 `unknown`, pero no se presentan como chollos.

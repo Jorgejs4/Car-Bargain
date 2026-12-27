@@ -1,7 +1,7 @@
 # Scrapers: diagnóstico y guía de implementación
 
-Este documento registra el estado real de cada fuente (verificado en vivo,
-agosto 2026) y explica **cómo construir un scraper funcional** de cada página.
+Este documento registra el estado real de cada fuente (verificado en vivo;
+coches.net y AutoScout24, en diciembre de 2026) y explica **cómo construir un scraper funcional** de cada página.
 Todo scraper entrega el mismo contrato: `NormalizedListing`
 (`backend/scrapers/base/models.py`) mediante las interfaces
 `BaseParser`/`BaseMapper`/`BaseScraper` (`backend/scrapers/base/interfaces.py`).
@@ -22,9 +22,9 @@ Contenido de este documento:
 
 | Fuente | Live | Método de datos | Anti-bot | Estado |
 |---|---|---|---|---|
-| mobile.de | **403 bloqueado** | `window.__INITIAL_STATE__` (JSON SSR) | Akamai Bot Manager (TLS fingerprinting + challenge JS) | Funciona vía **Wayback** (`wayback.py`); live requiere IP residencial/proxy (`scraper_proxy`) o Playwright |
+| mobile.de | **403 bloqueado** | `window.__INITIAL_STATE__` (JSON SSR) | Akamai Bot Manager (TLS fingerprinting + challenge JS) | Funciona vía **Wayback** (`wayback.py`); sin tarea programada desde diciembre de 2026: siempre daba 403 |
 | AutoScout24.es | **200 OK** | `__NEXT_DATA__` (JSON SSR) | Akamai, pero responde a GET con headers de navegador | **Funcional en vivo** (`scrapers/autoscout24/`) |
-| coches.net | **200 OK** (bloqueo intermitente) | `window.__INITIAL_PROPS__` (JSON SSR escapado en string JS) | Página-challenge JS intercalada ("Ups! Parece que algo no va bien...") | **Funcional en vivo** (`scrapers/coches_net/`) con detección del bloqueo |
+| coches.net | **200 OK** (bloquea tras unas 5 páginas seguidas) | `window.__staticRouterHydrationData` (JSON SSR escapado en string JS) | Página-challenge JS intercalada ("Ups! Parece que algo no va bien...") | **Funcional en vivo** (`scrapers/coches_net/`); para al primer bloqueo. 4 páginas a 20 s, sin bloqueo desde una IP doméstica; desde el servidor, sin probar |
 
 > **Regla de oro:** nunca se silencian fallos de fetch; un bloqueo (403,
 > página-challenge) se propaga como error. Solo se descartan anuncios
@@ -165,54 +165,29 @@ Nota: el SRP **no expone** año ni potencia de forma directa; se extraen de
 
 ### Cómo funciona la página
 
-coches.net incrusta el estado SSR en:
+El estado va incrustado como **string JS escapado** (formato de diciembre de 2026; el
+anterior era `window.__INITIAL_PROPS__`):
 
 ```html
-<script>window.__INITIAL_PROPS__ = JSON.parse("...")</script>
+<script>window.__staticRouterHydrationData = JSON.parse("...")</script>
 ```
 
-El payload es un **string JS escapado** (con `\"`), hay que decodificarlo en dos
-pasos (el parser `_decode_payload` lo hace):
-
-1. Extraer el literal de string JS (respetando escapes de barra).
-2. `json.loads('"' + literal + '"')` → el JSON real.
-
-Estructura (verificado en vivo 2026-08):
-
-```
-payload["initialResults"]["items"]          # ≈35 anuncios por página
-payload["initialResults"]["totalResults"]
-payload["initialResults"]["totalPages"]
-payload["paginationPlaceholderUrl"]         # "/segunda-mano/?pg=%{pageNumber}"
-```
-
-Cada anuncio raw:
-
-```json
-{
-  "id": "71090895",
-  "url": "/ds-ds-7-crossback-...-71090895-covo.aspx",
-  "make": "DS", "model": "DS 7 Crossback", "title": "DS DS 7 Crossback...",
-  "price": 24995, "km": 61178, "year": 2021, "hp": 300,
-  "fuelType": "Híbrido enchufable",
-  "isProfessional": true,
-  "location": {"mainProvince": "Barcelona", "cityLiteral": "Barcelona Capital"},
-  "photos": ["https://a.ccdn.es/cnet/vehicles/..."]
-}
-```
-
-Nota: el SRP **no expone transmisión** → `transmission=None` (unknown). `hp`
-viene en CV; se convierte a kW (`hp * 0.7355`).
+`parser.py` lo decodifica y localiza la lista de anuncios. Los listados dan unos 35 anuncios
+por página, sin CO₂, transmisión ni descripción: eso se busca en la ficha.
 
 ### Cómo scrapearlo
 
-- URL: `https://www.coches.net/segunda-mano/` (página 1) y `?pg=N`.
-  La URL antigua `/coches-ocasion.aspx` ya **no existe** (404).
-- Coches.net intercala **páginas-challenge JS** sin `__INITIAL_PROPS__`
-  (anti-bot intermitente). El scraper detecta la ausencia del marcador y eleva
-  `RuntimeError` (no silencia); reintentar después de unos segundos suele pasar.
-- Mapper: traduce `fuelType` y `isProfessional` → seller_type al vocabulario
-  canónico; país fijo `ES`.
+- Por modelo: `https://www.coches.net/{marca}/{familia}/segunda-mano/?pg=N`. La lista está en
+  `COCHES_NET_TARGET_MODELS`. Comprobadas en vivo: `audi/a3`, `a4`, `a6`, `q5`,
+  `bmw/serie_3` y `volkswagen/passat`; el resto está sin confirmar.
+- `robots.txt` prohíbe pasar de la página 6: es el tope del código.
+- Bloquea tras unas 5 páginas a 5 s (responde 200 con una página de disculpa). No se
+  esquiva: 20 s entre páginas, 4 páginas de un modelo por turno, 5 fichas por turno, y al
+  primer bloqueo se para y se guarda lo leído. Las fichas esperan entonces 5 horas.
+- El portal agrupa versiones en familias («Serie 3», «Clase C»). `commercial_model()` saca el
+  modelo comercial del título («320», «C 220») para compararlo con AutoScout24. Si el título
+  no lo dice, se queda la familia.
+- `creationDate` da la fecha de publicación.
 
 ### Fixtures y tests
 
@@ -232,8 +207,8 @@ viene en CV; se convierte a kW (`hp * 0.7355`).
   error (caso coches.net).
 - **Proxy configurable**: `scraper_proxy` en `app/core/config.py` (lee `.env`).
 - **Histórico sin red**: mobile.de tiene `wayback.py` como vía offline.
-- **Respetar rate limits**: `scripts/scrape_mobile_de_once.ps1` y la frecuencia
-  de beat (15 min) evitan ráfagas.
+- **Respetar rate limits**: cuatro turnos al día y una espera entre páginas propia de cada
+  portal evitan ráfagas.
 
 ---
 
