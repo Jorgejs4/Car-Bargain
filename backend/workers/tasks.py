@@ -69,7 +69,7 @@ from scrapers.base.interfaces import BaseScraper
 from scrapers.base.models import NormalizedListing
 from scrapers.coches_net.scraper import CochesNetScraper
 from scrapers.mobile_de.scraper import MobileDeScraper
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
 from workers.celery_app import celery_app
@@ -204,12 +204,13 @@ def scrape_autoscout24_spain() -> dict:
 
     No encola las fichas: `text.enrich_pending` las va leyendo con su cupo.
     """
-    models = models_for_run(
-        settings.scraper_target_models, size=settings.scraper_spain_models_per_run
-    )
     with SessionLocal() as db:
-        years = sparse_years(db, models)
-    return _run_scrape(
+        cars = cars_by_year(db)
+    models = spain_models_for_run(
+        settings.scraper_target_models, cars, size=settings.scraper_spain_models_per_run
+    )
+    years = sparse_years(cars, models)
+    summary = _run_scrape(
         "autoscout24",
         AutoScout24Scraper(),
         max_pages=settings.scraper_spain_pages,
@@ -218,13 +219,47 @@ def scrape_autoscout24_spain() -> dict:
         unique_cars=True,
         scraper_kwargs={"country_codes": ["E"], "models": models, "years": years},
     )
+    if not summary.get("skipped"):
+        _note_spain_search(models)
+    return summary
 
 
-def sparse_years(db: Session, models: list[str]) -> dict[str, list[int]]:
-    """Años de cada modelo con pocos coches en España, primero los más anunciados fuera.
+_SPAIN_SEARCHES_KEY = "scraper:spain:searched_at"
 
-    Son los que dejan sin precio de venta a los coches que se podrían importar.
+
+# (año) -> [coches en España, anuncios en otros países]
+CarsByYear = dict[int, list[int]]
+
+
+def spain_models_for_run(models: list[str], cars: dict[tuple, CarsByYear], *, size: int) -> list[str]:
+    """Los modelos que llevan más tiempo sin buscarse a fondo; a igualdad, los que tienen
+    menos coches en España.
+
+    Con turnos fijos, uno fallido dejaba a sus modelos dos días más sin coches, y repetir
+    la tarea a mano buscaba los mismos.
     """
+    try:
+        searched = {key.decode(): float(at) for key, at in _redis().hgetall(_SPAIN_SEARCHES_KEY).items()}
+    except redis.RedisError:
+        logger.warning("Redis no disponible; los modelos rotan por horas")
+        return models_for_run(models, size=size)
+
+    def turn(model: str) -> tuple[float, int]:
+        spanish = sum(spain for spain, _ in cars.get(_target_key(model), {}).values())
+        return searched.get(model, 0.0), spanish
+
+    return sorted(models, key=turn)[:size]
+
+
+def _note_spain_search(models: list[str]) -> None:
+    try:
+        _redis().hset(_SPAIN_SEARCHES_KEY, mapping=dict.fromkeys(models, time.time()))
+    except redis.RedisError:
+        logger.warning("No se pudo anotar la búsqueda a fondo en España")
+
+
+def cars_by_year(db: Session) -> dict[tuple, CarsByYear]:
+    """Cuántos coches hay a la venta de cada modelo y año."""
     counts = db.execute(
         select(
             Vehicle.brand,
@@ -246,14 +281,25 @@ def sparse_years(db: Session, models: list[str]) -> dict[str, list[int]]:
         total = found[_model_key(brand, model)][year]
         total[0] += spain
         total[1] += abroad
+    return found
 
+
+def sparse_years(cars: dict[tuple, CarsByYear], models: list[str]) -> dict[str, list[int]]:
+    """Años de cada modelo con pocos coches en España, primero los más anunciados fuera.
+
+    Son los que dejan sin precio de venta a los coches que se podrían importar.
+    """
     result = {}
     for target in models:
-        years = found.get(_model_key(*target.split("/", 1)), {})
+        years = cars.get(_target_key(target), {})
         sparse = [y for y, (spain, _) in years.items() if spain < settings.scraper_spain_min_per_year]
         sparse.sort(key=lambda y: (-years[y][1], -y))
         result[target] = sparse[: settings.scraper_spain_max_years]
     return result
+
+
+def _target_key(target: str) -> tuple:
+    return _model_key(*target.split("/", 1))
 
 
 def _model_key(brand: str, model: str) -> tuple:
@@ -466,6 +512,7 @@ def _read_detail(listing_id: int) -> dict:
             declared=detail.get("declared"),
         )
         signals["detail_fetched"] = True
+        signals["specs_read"] = True
         signals["detail_fetch_status"] = fetch_status
         listing.text_signals = signals
         listing.risk_score, listing.needs_review = _risk(listing.photo_signals, signals)
@@ -494,6 +541,9 @@ def _read_detail(listing_id: int) -> dict:
             for name in ("co2_g_km", "weight_kg", "transmission")
             if detail.get(name) is not None and detail[name] != known.get(name)
         }
+        specs = {**(detail.get("specs") or {}), **(known.get("specs") or {})}
+        if specs != (known.get("specs") or {}):
+            read["specs"] = specs
         if (
             description != latest.description
             or seller_comment != latest.seller_comment
@@ -568,6 +618,15 @@ def pending_text_ids(db: Session, limit: int) -> tuple[list[int], list[int]]:
 
 def _pending_text(db: Session, source_filter, limit: int) -> list[int]:
     signals = Listing.text_signals
+    unread = or_(
+        signals.is_(None),
+        func.coalesce(signals["detail_fetched"].astext, "") != "true",
+        func.coalesce(signals["detail_outdated"].astext, "") == "true",
+        func.coalesce(signals["analyzer_version"].astext, "") != ANALYZER_VERSION,
+    )
+    without_specs = and_(
+        Listing.source == "autoscout24", func.coalesce(signals["specs_read"].astext, "") != "true"
+    )
     return list(
         db.scalars(
             select(Listing.id)
@@ -575,15 +634,12 @@ def _pending_text(db: Session, source_filter, limit: int) -> list[int]:
                 source_filter,
                 Listing.status == ListingStatus.ACTIVE,
                 Listing.is_historical.is_(False),
-                or_(
-                    signals.is_(None),
-                    func.coalesce(signals["detail_fetched"].astext, "") != "true",
-                    func.coalesce(signals["detail_outdated"].astext, "") == "true",
-                    func.coalesce(signals["analyzer_version"].astext, "") != ANALYZER_VERSION,
-                ),
+                or_(unread, without_specs),
             )
-            # Primero los que más margen prometen: son los que urge confirmar.
+            # Primero los que más margen prometen: son los que urge confirmar. Los que ya se
+            # leyeron cuando aún no se guardaba la ficha técnica van después de los demás.
             .order_by(
+                case((unread, 0), else_=1),
                 func.coalesce(
                     Listing.predicted_price_es - Listing.total_cost_es, Listing.absolute_margin
                 )

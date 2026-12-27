@@ -20,6 +20,7 @@ class ScraperTrigger(BaseModel):
 
 MAINTENANCE_TASKS = {
     "status": "status.update_listings",
+    "spain": "scrape.autoscout24_spain",
     "images": "images.analyze_pending",
     "text": "text.enrich_pending",
     "score": "score.bargains",

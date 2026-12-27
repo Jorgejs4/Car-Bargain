@@ -1,6 +1,6 @@
 # Modelos de mercado: local, europeo e importación
 
-Código, en `backend/app/engines/`: `valuation.py`, `import_costs.py`, `registration_taxes.py`,
+Código, en `backend/app/engines/`: `valuation.py`, `price_model.py`, `import_costs.py`, `registration_taxes.py`,
 `resale_costs.py` y `repairs.py`.
 El resultado se guarda en `listings.market_analysis`.
 
@@ -14,6 +14,45 @@ El resultado se guarda en `listings.market_analysis`.
 4. **Importación.** Para cada destino: venta estimada menos compra, transporte,
    impuesto, inspección y gestión.
 
+## Cómo se calcula el valor
+
+**Con 30 anuncios o más del modelo** (`price_model.py`), el precio se aprende de todos ellos a
+la vez, los de todos los países. Es una regresión por procesos gaussianos: cada coche pesa
+según lo que se parece al valorado en año y mes de matriculación, kilómetros, potencia,
+versión, combustible, cambio, vendedor, nota de las fotos y ficha técnica del portal
+(generación, carrocería, motor y acabado). Así España aprovecha lo que se aprende fuera, y al
+revés: solo pone de su parte su nivel de precios.
+
+- Cada valor lleva su **error esperado**. Por encima del 17 % no se enseña; con el 9 % o menos
+  la confianza es alta; para dar precio de venta y margen no puede pasar del 11 %. Además hacen
+  falta 3 comparables entre todos los países, y 8 para la venta.
+- El **precio de venta** es siempre el de un profesional, aunque el coche sea de un particular:
+  piden cerca de un 6,5 % menos y quien importa vende con IVA y garantía.
+- Nunca cuenta el propio anuncio ni sus copias. Los precios absurdos apenas pesan.
+- Los pesos (`KERNEL`) se ajustaron el 27 de diciembre de 2026 con diez modelos y se
+  comprobaron con los demás. Para añadir un modelo nuevo no hay que tocar nada.
+
+Error al ocultar cada anuncio y valorarlo con los demás, en modelos que **no** se usaron para
+ajustar. «Fallo grande»: más de un 20 %.
+
+| Coches | Motor anterior: mediano / fallo grande | Actual: mediano / fallo grande |
+| --- | --- | --- |
+| España, 3.178 de la base | 6,1 % / 8,4 % | 5,4 % / 5,5 % |
+| Otros países, 969 de la base | 8,3 % / 16,5 % | 6,9 % / 8,2 % |
+| España, 425 recién descargados | 7,4 % / 12,2 % | 6,8 % / 8,0 % |
+| Otros países, 671 recién descargados | 8,0 % / 12,7 % | 6,4 % / 6,7 % |
+
+Son los coches a los que dan valor los dos motores. Entre los que reciben precio de venta en
+España, los fallos grandes bajan del 7,2 % al 3,8 %. A cambio, uno de cada seis se queda sin él
+porque el error esperado es alto. Los recién descargados (C 220, Serie 5, Clase E) no tenían
+fotos analizadas ni descripción leída.
+
+Probado y descartado, porque no mejoraba con coches no vistos: el equipamiento de la ficha, el
+número de dueños, el libro de mantenimiento y la tracción. Lo que peor se valora son los
+coches de más de 12 años, los clásicos y los modificados.
+
+**Con menos de 30 anuncios** se ajustan los comparables uno a uno, como sigue.
+
 Un comparable es del mismo modelo y combustible, con año y potencia parecidos.
 Su precio se lleva al año, kilometraje, potencia y nota de fotos del coche valorado. Hacen
 falta al menos 3; con 5 o más muy parecidos la confianza es alta. Sin ellos no
@@ -21,11 +60,9 @@ se da valor.
 
 Pesan más los comparables cuya versión se escribe parecida, sobre todo si comparten palabras
 poco comunes en ese modelo. Así un acabado básico no se valora con los caros, ni una
-generación con la siguiente, sin listas escritas a mano. Medido el 27 de diciembre de 2026
-con coches ocultos y cinco repartos: en los modelos no usados para ajustarlo, el error
-mediano en España baja del 6,0 % al 5,8 %; en los años de cambio de generación del Audi Q5,
-Volvo XC60 y BMW X3, del 7,1 % al 6,5 %. En los demás países no cambia. Se probó
-antes a aprender el salto de precio de cada año y no mejoraba: en los años de cambio conviven las dos generaciones.
+generación con la siguiente, sin listas escritas a mano. 
+Un anuncio sin año ni kilómetros es de un coche a estrenar, todavía sin matrícula: cuenta como
+del año en que se ve. Antes tomaba el año del vehículo emparejado y se valoraba un 22 % de menos.
 
 Los portales mezclan híbridos ligeros y enchufables. `scrapers/base/fuel.py` separa los
 enchufables por su nombre comercial («TFSI-e», «xDrive30e», «Recharge»...). Se probó a deducir
@@ -54,18 +91,15 @@ aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
   de 1.081 €.
 
 - La venta es **prudente**: el precio que mejora a dos de cada tres coches
-  parecidos en España, con las reparaciones descontadas. Exige 8 comparables
-  (`MIN_SALE_COMPARABLES`), 4 de ellos muy parecidos en año y potencia, y que la mitad
+  parecidos en España, con las reparaciones descontadas. Exige un error esperado del 11 % o
+  menos; en los modelos con menos de 30 anuncios, 8 comparables (`MIN_SALE_COMPARABLES`), 4 de ellos muy parecidos en año y potencia, y que la mitad
   central de sus precios, ya ajustados, no ocupe más del 25 % del valor. Si no, no hay margen.
-- Las dos últimas condiciones, medidas el 27 de diciembre de 2026 con coches ocultos: las
-  valoraciones que fallan más de un 20 % en España bajan del 7,5 % al 5,9 % y el error mediano,
-  del 5,5 % al 5,25 %. A cambio, un 6 % de los coches se queda sin precio de venta.
 - Motivo (diciembre de 2026, 386 Audi A3 españoles): con menos de 8 comparables
   y la mediana, el margen anunciado era casi el doble del real. Al ordenar por
   margen suben los coches más sobrevalorados, no los mejores.
 - Para reunir comparables, `scrape.autoscout24_spain` busca a fondo en España
-  (40 páginas, 3 modelos por turno, 5 s entre páginas) y guarda un anuncio por
-  coche. Aparte busca los años con menos de 30 coches, empezando por los más anunciados
+  (40 páginas, 5 modelos por turno, 5 s entre páginas) y guarda un anuncio por
+  coche. Empieza por los modelos que llevan más tiempo sin buscarse y tienen menos coches. Aparte busca los años con menos de 30 coches, empezando por los más anunciados
   fuera. Un 403 detiene la búsqueda.
 - Por qué más coches: valorando los mismos 1.081 coches con el 10 %, el 35 % y el 100 % de
   los anuncios, el error mediano es del 6,4 %, 5,4 % y 5,0 %, y los que consiguen precio de
@@ -158,8 +192,8 @@ Dan dos cosas distintas:
 - **Avisos de daño** (`DETECTOR_DANOS.md`): sacan al coche de «Solo oportunidades», pero no
   cambian su valor. Con 80 coches avisados el efecto en el precio fue -1,7 % ± 3,9: nada
   que se pueda afirmar.
-- **Nota de las fotos** (`photo_value.py`): ajusta el precio de los comparables, con un tope
-  del 25 %. Es una regresión sobre los vectores CLIP de las fotos, entrenada con lo que cada
+- **Nota de las fotos** (`photo_value.py`): ajusta el valor como el año o los kilómetros. Con
+  menos de 30 anuncios del modelo, con un tope del 25 %. Es una regresión sobre los vectores CLIP de las fotos, entrenada con lo que cada
   anuncio pide de más o de menos frente a sus comparables. Recoge el estado y también el
   acabado y el equipamiento que se ven: no los separa. Si falta la nota, no se ajusta.
 

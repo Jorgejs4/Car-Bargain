@@ -178,7 +178,7 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
       <Panel title="Valor por país">
         <p className="text-sm text-muted">
           {analysis
-            ? "No hay al menos 3 coches comparables en ningún país, así que no se estima un valor."
+            ? "No hay coches comparables suficientes, así que no se estima un valor."
             : "Valoración pendiente: se calcula después de cada ronda de búsqueda."}
         </p>
       </Panel>
@@ -202,7 +202,7 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
           <p className="mt-4 text-sm">Reparación estimada ({analysis.repair.damages.join(", ")}): <span className="font-semibold">{fmtMoney(analysis.repair.cost)}</span></p>
         )}
         <p className="mt-5 text-sm text-muted">
-          De más barato a más caro. Son precios de anuncio ajustados al año, los kilómetros y la potencia de este coche, no precios de venta cerrada. El margen usa un precio de venta más prudente, que mejora a dos de cada tres coches parecidos, y pide al menos 8.
+          De más barato a más caro. Son precios de anuncio ajustados al año, los kilómetros, la potencia y la versión de este coche, no precios de venta cerrada. El margen usa un precio de venta más prudente, que mejora a dos de cada tres coches parecidos, y solo se calcula cuando el error esperado es bajo.
         </p>
       </Panel>
 
@@ -227,7 +227,7 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
             ))}
           </ul>
         ) : (
-          <p className="text-sm text-muted">No hay comparables suficientes en otros países.</p>
+          <p className="text-sm text-muted">No hay datos suficientes para dar un precio de venta fiable en otros países.</p>
         )}
         {analysis.warnings.length > 0 && (
           <div className="mt-4 space-y-2">
@@ -277,7 +277,7 @@ function MarketBar({ country, market, highest }: { country?: string; market: Mar
         {country && <Plate country={country} size="sm" />}
         <span className="font-semibold">{country ? countryName(country) : "Media europea"}</span>
         <span className="text-muted">
-          {market.comparables} comparables{market.confidence === "medium" && ", orientativo"}
+          {market.comparables > 0 ? `${market.comparables} comparables` : "Según otros países"}{market.confidence === "medium" && ", orientativo"}
         </span>
         <span className="ml-auto font-semibold tabular-nums">{fmtMoney(market.value)}</span>
       </div>

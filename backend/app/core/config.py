@@ -60,9 +60,9 @@ class Settings(BaseSettings):
     scraper_models_per_run: int = 5
     scraper_pages: int = 2
     # España es donde se vende, así que su precio necesita muchos más anuncios.
-    # 3 modelos x (40 páginas + los años flojos) por turno: unos 20 minutos, y la lista
-    # entera en dos días, antes de que un anuncio no visto caduque (7 días).
-    scraper_spain_models_per_run: int = 3
+    # 5 modelos x (40 páginas + los años flojos) por turno: unos 35 minutos, y la lista
+    # entera en un día, antes de que un anuncio no visto caduque (7 días).
+    scraper_spain_models_per_run: int = 5
     scraper_spain_pages: int = 40
     # Un año de matriculación con menos coches que estos en España se busca aparte. Con más
     # de 30 comparables el error de la valoración apenas baja.

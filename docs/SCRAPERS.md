@@ -146,9 +146,15 @@ Nota: el SRP **no expone** año ni potencia de forma directa; se extraen de
 - Por modelo y país: `https://www.autoscout24.es/lst/volkswagen/golf?atype=C&cy=D&page=1&sort=age&desc=1&damaged_listing=exclude`.
   Es el modo que usa la tarea: recorre `SCRAPER_TARGET_MODELS`, 5 modelos por
   turno en los 8 países y 2 páginas de cada uno, para tener comparables suficientes.
-- En España se busca además a fondo (`scrape.autoscout24_spain`): 3 modelos por turno y
+- En España se busca además a fondo (`scrape.autoscout24_spain`): 5 modelos por turno,
+  primero los que llevan más tiempo sin buscarse y tienen menos coches, y
   40 páginas de cada uno, con 5 s entre páginas y un solo anuncio por coche. Los años con
   menos de 30 coches se buscan aparte con `fregfrom` y `fregto` (hasta 12 años, 2 páginas).
+  Para adelantar un turno: workflow «Más coches de España» en la pestaña Actions.
+- Ficha técnica (`NormalizedListing.specs`): códigos de generación, carrocería, motor y
+  acabado, de `tracking.modelTaxonomy` en la búsqueda y de `listingDetails.vehicle` en la ficha.
+  Sirven para comparar coches, no para enseñarlos. `generation` (`modelGroup`) es solo el modelo.
+- Los coches a estrenar (`offerType: "N"`) no traen año: se toma el actual, con 0 km.
 - Límites del plan gratuito de Neon (1 GB, 5 GB de tráfico y 100 horas al mes): la ingesta no
   descarga las direcciones de las fotos ya guardadas, y las fotos se analizan de 600 en 600
   anuncios por turno (`CV_LISTINGS_PER_RUN`) para que la base pueda dormirse.

@@ -626,7 +626,7 @@ def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
     monkeypatch.setattr(
         tasks,
         "fetch_listing_detail",
-        lambda source, url: {"description": "Motorschaden, nicht fahrbereit.", "co2_g_km": 139.0},
+        lambda source, url: {"description": "Motorschaden, nicht fahrbereit.", "co2_g_km": 139.0, "specs": {"body": 1}},
     )
     assert tasks.enrich_listing_text(listing_id)["deal_eligible"] is False
     co2_of_the_ad = (
@@ -641,6 +641,8 @@ def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
         assert listing.text_signals["has_problem"] is True
         assert float(listing.vehicle.co2_g_km) == 139.0
         assert db.scalar(co2_of_the_ad) == "139.0"
+        latest = select(ListingSnapshot).where(ListingSnapshot.listing_id == listing_id)
+        assert db.scalars(latest.order_by(ListingSnapshot.id.desc())).first().raw_data["specs"] == {"body": 1}
         # Ya leído con esta versión: no se vuelve a pedir.
         assert tasks.pending_text_ids(db, 10) == ([], [])
 
@@ -743,10 +745,34 @@ def test_spain_is_searched_in_depth_without_repeating_cars(monkeypatch) -> None:
     assert result["listings_created"] == 4
     assert calls[0]["country_codes"] == ["E"]
     assert calls[0]["max_pages"] == settings.scraper_spain_pages
-    turns = [
-        tasks.models_for_run(settings.scraper_target_models, size=2, now=t * 6 * 3600) for t in range(10)
-    ]
-    assert {model for turn in turns for model in turn} == set(settings.scraper_target_models)
+
+
+def test_spain_starts_with_the_models_not_searched_for_longest(monkeypatch) -> None:
+    from workers import tasks
+
+    class FakeRedis:
+        saved = {}  # noqa: RUF012
+
+        def hgetall(self, key):
+            return self.saved
+
+        def hset(self, key, mapping):
+            self.saved |= {k.encode(): str(v).encode() for k, v in mapping.items()}
+
+    monkeypatch.setattr(tasks, "_redis", FakeRedis)
+    models = [f"m/{i}" for i in range(4)]
+    # De "m/3" y "m/2" hay menos coches en España: van antes.
+    cars = {tasks._target_key(f"m/{i}"): {2020: [40 - i, 5]} for i in range(4)}
+
+    seen = []
+    for now in (100.0, 200.0, 300.0):
+        monkeypatch.setattr(tasks.time, "time", lambda now=now: now)
+        turn = tasks.spain_models_for_run(models, cars, size=2)
+        tasks._note_spain_search(turn)
+        seen.append(turn)
+    assert seen == [["m/3", "m/2"], ["m/1", "m/0"], ["m/3", "m/2"]]
+    # Uno recién añadido a la lista va el primero.
+    assert tasks.spain_models_for_run([*models, "m/9"], cars, size=2) == ["m/9", "m/1"]
 
 
 @pytest.mark.parametrize("keep", [True, False])
@@ -820,7 +846,30 @@ def test_sparse_years_put_first_those_advertised_abroad(monkeypatch) -> None:
     monkeypatch.setattr(tasks.settings, "scraper_spain_min_per_year", 3)
     with SessionLocal() as db:
         ingest_listings(db, listings)
-        years = tasks.sparse_years(db, ["mercedes-benz/a-180", "audi/a3"])
+        years = tasks.sparse_years(tasks.cars_by_year(db), ["mercedes-benz/a-180", "audi/a3"])
         db.rollback()
 
     assert years == {"mercedes-benz/a-180": [2016, 2012], "audi/a3": []}
+
+
+def test_ads_read_before_the_specs_existed_are_read_again_after_the_rest(db_session) -> None:
+    from scrapers.base.condition import ANALYZER_VERSION
+    from workers import tasks
+
+    from tests import helpers
+
+    read = {"detail_fetched": True, "analyzer_version": ANALYZER_VERSION}
+    vehicle = helpers.make_vehicle(db_session)
+    ads = [
+        helpers.make_listing(db_session, vehicle=vehicle, source=source, text_signals=signals)
+        for source, signals in (
+            ("autoscout24", read),
+            ("autoscout24", read | {"specs_read": True}),
+            ("autoscout24", {}),
+            ("mobile_de", read),
+        )
+    ]
+    ads[0].absolute_margin = 5_000  # ni con más margen se adelanta a uno sin leer
+    db_session.flush()
+    old, _, unread, _ = (ad.id for ad in ads)
+    assert tasks.pending_text_ids(db_session, 10)[1] == [unread, old]

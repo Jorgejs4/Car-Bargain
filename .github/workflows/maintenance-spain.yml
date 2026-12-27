@@ -1,0 +1,23 @@
+name: Más coches de España
+
+# Solo manual (pestaña Actions). Adelanta un turno de la búsqueda a fondo en España: cada
+# vez sigue por los modelos que llevan más tiempo sin buscarse.
+on:
+  workflow_dispatch:
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Encolar búsqueda
+        env:
+          API_URL: ${{ secrets.CARBARGAINS_API_URL }}
+          INTERNAL_KEY: ${{ secrets.CARBARGAINS_INTERNAL_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$API_URL"
+          test -n "$INTERNAL_KEY"
+          curl --location --fail-with-body --silent --show-error \
+            -X POST "$API_URL/internal/maintenance/spain" \
+            -H "X-Internal-Key: $INTERNAL_KEY"
