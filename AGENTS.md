@@ -6,6 +6,7 @@
 - `docs/IMPLEMENTATION_PLAN.md` — plan por fases, autorizado; incluye desvíos deliberados de los docs (detección de daños con CV desde el inicio, notificaciones con filtros de usuario).
 - **Backend en desarrollo (Fases 0-1, pipeline mobile.de de Fase 2, CV de Fase 3, API REST de Fase 4, vehicle matching de Fase 5, frontend de Fase 8, scrapers live de AutoScout24 y coches.net completados).** `ml/` e `infrastructure/` aún no existen. Consulta `docs/SCRAPERS.md` para el estado y guía de cada scraper.
 - `docs/MODELOS_DE_MERCADO.md` — cómo se valora un coche por país, en Europa y para importar.
+- Los modelos que se buscan no están en ninguna lista: los descubre y elige `backend/workers/market_census.py` (ver `docs/SCRAPERS.md` §4). No añadir modelos a mano.
 - Escribe toda documentación nueva en español.
 
 ## Comandos (Windows / PowerShell, Python 3.12)

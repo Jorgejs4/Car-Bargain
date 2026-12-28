@@ -3,26 +3,29 @@
 coches.net responde 200 a peticiones HTTP simples (verificado en vivo 2026-12), pero
 a veces devuelve una página de bloqueo sin datos. El scraper la detecta y para.
 
-Se busca por modelo con las páginas públicas `/{marca}/{modelo}/segunda-mano/`. Su
-`robots.txt` permite esas rutas y su paginación hasta la 6; los filtros por parámetros
-(precio, año, orden) y las páginas siguientes no, y no se usan.
+Se busca por marca y, dentro, por familia (`/{marca}/{familia}/segunda-mano/`): las familias
+salen de los enlaces de la página de la marca, no de una lista nuestra. Su `robots.txt`
+permite esas rutas y su paginación hasta la 6; los filtros por parámetros (precio, año,
+orden) y las páginas siguientes no, y no se usan.
 """
 
 import logging
+import re
 import time
+from collections import Counter
 from collections.abc import Callable
 
 import httpx
 
 from scrapers.base.interfaces import BaseMapper, BaseParser, BaseScraper
 from scrapers.base.models import NormalizedListing
+from scrapers.base.slug import slug
 from scrapers.coches_net.mapper import CochesNetMapper
 from scrapers.coches_net.parser import CochesNetParser, ParseError
 
 logger = logging.getLogger(__name__)
 
 BASE_URL = "https://www.coches.net"
-SEARCH_URL = f"{BASE_URL}/segunda-mano/"
 
 MAX_PAGE = 6  # lo que permite robots.txt
 _PAGE_SIZE = 30  # las páginas llenas traen unos 35 anuncios
@@ -68,8 +71,8 @@ class CochesNetScraper(BaseScraper):
         self._delay = delay
 
     @staticmethod
-    def _build_url(page: int, model: str | None = None) -> str:
-        url = f"{BASE_URL}/{model}/segunda-mano/" if model else SEARCH_URL
+    def _build_url(page: int, target: str) -> str:
+        url = f"{BASE_URL}/{target}/segunda-mano/"
         return url if page <= 1 else f"{url}?pg={page}"
 
     def _fetch(self, url: str) -> str:
@@ -81,46 +84,65 @@ class CochesNetScraper(BaseScraper):
 
     def run(
         self,
+        brand: str,
+        choose_family: Callable[[Counter], str | None],
         max_pages: int = 1,
         on_page: Callable[[int, str], None] | None = None,
-        models: list[str] | None = None,
     ) -> list[NormalizedListing]:
-        """Scrapea hasta `max_pages` de cada modelo (o de la búsqueda general).
+        """La página de una marca y hasta `max_pages - 1` de una de sus familias.
 
-        `models` son rutas del portal ("bmw/serie_3"). `on_page(page, html)` recibe el
-        HTML de cada página, numeradas seguidas. Un bloqueo detiene la ejecución:
-        insistir solo lo alarga; lo ya leído se conserva.
+        `choose_family` recibe cuántos anuncios de cada (familia, modelo comercial) hay en la
+        página de la marca, con la familia como en su dirección ("bmw/serie_3"), y devuelve la
+        que se busca. `on_page(page, html)` recibe el HTML de cada página. Un bloqueo detiene
+        la ejecución: insistir solo lo alarga; lo ya leído se conserva.
         """
-        listings: list[NormalizedListing] = []
-        pages = range(1, min(max_pages, MAX_PAGE) + 1)
-        fetched = 0
-        for model in models or [None]:
-            for page in pages:
-                if fetched:
-                    time.sleep(self._delay)
-                try:
-                    html = self._fetch(self._build_url(page, model))
-                    fetched += 1
-                    if on_page is not None:
-                        on_page(fetched, html)
-                    records = self.parser.parse(html)
-                except (RuntimeError, ParseError) as exc:
-                    if not listings:
-                        raise RuntimeError(f"coches.net, {model or 'general'} página {page}: {exc}") from exc
-                    logger.warning("coches.net se detiene en %s página %s: %s", model, page, exc)
-                    return listings
-                except httpx.HTTPStatusError as exc:
-                    if exc.response.status_code != 404:
-                        raise
-                    logger.warning("coches.net no tiene la página de %s", model)
-                    break
-                for record in records:
-                    try:
-                        listings.append(self.mapper.map(record))
-                    except (TypeError, ValueError) as exc:
-                        logger.warning(
-                            "Anuncio %s de coches_net descartado: %s", record.get("id"), exc
-                        )
-                if len(records) < _PAGE_SIZE:  # última página
-                    break
+        try:
+            html, records = self._read(1, brand, on_page, 1)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code != 404:
+                raise
+            logger.warning("coches.net no tiene página de la marca %s", brand)
+            return []
+        listings = self._map(records)
+        links = {
+            slug(name): f"{brand}/{name}"
+            for name in re.findall(rf"/{re.escape(brand)}/([a-z0-9_-]+)/segunda-mano", html)
+        }
+        families: Counter = Counter()
+        for record in records:
+            family = links.get(slug(str(record.get("model") or "")))
+            for listing in self._map([record]) if family else []:
+                families[family, listing.model] += 1
+        family = choose_family(families)
+
+        for page in range(1, min(max_pages - 1, MAX_PAGE) + 1) if family else ():
+            time.sleep(self._delay)
+            try:
+                _, records = self._read(page, family, on_page, page + 1)
+            except (RuntimeError, httpx.HTTPStatusError) as exc:
+                logger.warning("coches.net se detiene en %s página %s: %s", family, page, exc)
+                break
+            listings += self._map(records)
+            if len(records) < _PAGE_SIZE:  # última página
+                break
+        return listings
+
+    def _read(
+        self, page: int, target: str, on_page: Callable[[int, str], None] | None, number: int
+    ) -> tuple[str, list[dict]]:
+        try:
+            html = self._fetch(self._build_url(page, target))
+            if on_page is not None:
+                on_page(number, html)
+            return html, self.parser.parse(html)
+        except (RuntimeError, ParseError) as exc:
+            raise RuntimeError(f"coches.net, {target} página {page}: {exc}") from exc
+
+    def _map(self, records: list[dict]) -> list[NormalizedListing]:
+        listings = []
+        for record in records:
+            try:
+                listings.append(self.mapper.map(record))
+            except (TypeError, ValueError) as exc:
+                logger.warning("Anuncio %s de coches_net descartado: %s", record.get("id"), exc)
         return listings

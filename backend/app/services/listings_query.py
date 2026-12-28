@@ -20,6 +20,8 @@ from app.schemas.listing_snapshot import ListingSnapshotRead
 from app.schemas.photo_analysis import PhotoAnalysisRead
 from app.schemas.vehicle import VehicleRead
 from app.services.cash_price import cash_history
+from app.services.ingest import latest_photos
+from app.services.photo_analysis import is_warning
 
 PAGE_SIZE_DEFAULT = 20
 PAGE_SIZE_MAX = 100
@@ -331,7 +333,7 @@ def list_listings(
             latest.c.mileage,
             latest.c.title,
             latest.c.condition_signals,
-            latest.c.raw_data["image_urls"].label("image_urls"),
+            latest_photos(Listing.id).label("image_urls"),
             latest.c.raw_data["financed_price"].label("financed_price"),
             *(own_field(latest.c.raw_data, name).label(name) for name in _OWN_FIELDS),
         )
@@ -405,7 +407,7 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
         mileage=latest.mileage if latest else None,
         title=latest.title if latest else None,
         condition_signals=latest.condition_signals if latest else None,
-        image_urls=raw_data.get("image_urls"),
+        image_urls=session.scalar(select(latest_photos(listing_id))),
         financed_price=raw_data.get("financed_price"),
         own=own,
     )
@@ -427,7 +429,8 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
     ]
     data["photo_analyses"] = [
         PhotoAnalysisRead.model_validate(p).model_dump()
-        for p in sorted(listing.photo_analyses, key=lambda p: p.created_at)
+        for p in sorted(listing.photo_analyses, key=lambda p: p.id)
+        if is_warning(p.label)
     ]
 
     data["market_analysis"] = listing.market_analysis

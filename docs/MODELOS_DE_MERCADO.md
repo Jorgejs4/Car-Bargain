@@ -90,11 +90,24 @@ aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
   positivo; 146 de ellos no llegan a 500 € netos. En los 316, el gasto mediano de reventa es
   de 1.081 €.
 
-- La venta es **prudente**: el precio que mejora a dos de cada tres coches
-  parecidos en España, con las reparaciones descontadas. Exige un error esperado del 11 % o
+- La venta es **prudente**: al valor se le resta un error esperado entero, y queda un precio
+  que mejora a cuatro de cada cinco coches parecidos en España, con las reparaciones
+  descontadas. Solo es oportunidad si aun así deja dinero. Exige un error esperado del 11 % o
   menos; en los modelos con menos de 30 anuncios, 8 comparables (`MIN_SALE_COMPARABLES`), 4 de ellos muy parecidos en año y potencia, y que la mitad
   central de sus precios, ya ajustados, no ocupe más del 25 % del valor. Si no, no hay margen.
-- Motivo (diciembre de 2026, 386 Audi A3 españoles): con menos de 8 comparables
+- Cuánto restar se midió el 28 de diciembre de 2026 con 5.369 coches de profesionales en España
+  y otros 812 recién descargados, ocultando cada uno. Se simula comprarlos fuera a un precio al
+  azar, suponiendo que la mitad de lo que el motor no ve del coche también abarata la compra:
+
+  | Errores restados | Pierden dinero (base / descargados) | Oportunidades simuladas que quedan |
+  | --- | --- | --- |
+  | 0,45 (antes) | 18 % / 21 % | 100 % |
+  | **1 (ahora)** | 13 % / 16 % | unas 60 de cada 100 |
+  | 2 | 8 % / 12 % | unas 25 de cada 100 |
+
+  Con los 11.695 anuncios activos de ese día, el cambio (y la regla de precio sospechoso)
+  deja 143 oportunidades de 310. Es una simulación contra precios de anuncio: sin ventas cerradas no se sabe la cifra real.
+- Motivo de no usar el valor medio (diciembre de 2026, 386 Audi A3 españoles): con menos de 8 comparables
   y la mediana, el margen anunciado era casi el doble del real. Al ordenar por
   margen suben los coches más sobrevalorados, no los mejores.
 - Para reunir comparables, `scrape.autoscout24_spain` busca a fondo en España
@@ -158,7 +171,10 @@ los otros países.
   y en las alertas. El vehículo emparejado solo rellena lo que el anuncio no dice.
 - Anuncios cuya descripción no se ha leído: se valoran, pero nunca se muestran
   con margen de importación.
-- Precios muy inferiores al mercado: se avisa y no cuentan como oportunidad.
+- Precios muy inferiores al mercado (menos del 65 % del valor): se avisa y no cuentan como
+  oportunidad. El 28 de diciembre de 2026 eran 44 de 12.643 coches. De los que se leyeron,
+  parte tenía una explicación (precio de relleno, siniestro, motor o embrague roto, volante
+  a la derecha) y en otros no se veía ninguna. Es un indicio, no una prueba de estafa.
 - Coches con 6.000 km o menos: pueden pagar IVA en destino y el coste no lo
   incluye. El margen se muestra con aviso y no llega a la lista de oportunidades.
 

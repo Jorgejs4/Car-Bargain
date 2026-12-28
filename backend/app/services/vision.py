@@ -23,7 +23,7 @@ from app.schemas.photo_analysis import PhotoAnalysisResult
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "open_clip/ViT-B-32:laion400m_e32/int8-v4"
+MODEL_VERSION = "open_clip/ViT-B-32:laion400m_e32/int8-v5"
 _LABELS_PATH = Path(__file__).with_name("vision_labels.npz")
 # Pesos del detector de carrocería (`scripts/train_damage_detector.py`).
 DAMAGE_WEIGHTS_PATH = Path(__file__).with_name("damage_weights.npz")
@@ -158,7 +158,7 @@ class VisionAnalyzer:
         self._exterior = (list(_EXTERIOR), vectors["exterior"])
         self._interior = (list(_INTERIOR), vectors["interior"])
         with np.load(DAMAGE_WEIGHTS_PATH) as data:
-            self._damage = (data["weights"], float(data["bias"]))
+            self._damage = (data["weights"], data["bias"])
         logger.info("VisionAnalyzer listo: %s", self.model_version)
 
     @staticmethod
@@ -204,10 +204,12 @@ class VisionAnalyzer:
     def classify(self, image_path: str) -> PhotoAnalysisResult:
         """Estado de la carrocería en una foto exterior.
 
-        Si hay daño lo decide el detector entrenado; las descripciones solo le ponen nombre.
+        Si hay daño lo deciden los dos detectores entrenados, el de roces y el de choques:
+        vale el que esté más seguro. Las descripciones solo le ponen nombre.
         """
         weights, bias = self._damage
-        probability = 1 / (1 + math.exp(-(float(self._encode_image(image_path) @ weights) + bias)))
+        score = float((weights @ self._encode_image(image_path) + bias).max())
+        probability = 1 / (1 + math.exp(-score))
         label = CLEAN
         if probability >= 0.5:
             scores = self._scores(image_path, self._exterior)

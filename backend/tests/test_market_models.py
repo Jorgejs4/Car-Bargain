@@ -16,6 +16,7 @@ from app.engines.valuation import (
     MAX_COMPARABLE_AGE,
     MarketModels,
     MarketRow,
+    _listing_values,
     analyze,
     find_duplicates,
     score_all,
@@ -150,6 +151,15 @@ def test_warnings() -> None:
     cheap = _row(1, "DE", 4_000, co2_g_km=None, km=3_000)
     warnings = analyze(cheap, MarketModels(comps))["warnings"]
     assert warnings == ["suspicious_price", "new_vehicle_vat", "unknown_co2"]
+
+
+@pytest.mark.parametrize(("price", "suspicious"), [(10_000, True), (14_000, False)])
+def test_a_price_too_good_to_be_true_is_not_an_opportunity(price, suspicious) -> None:
+    car = _row(1, "ES", price)
+    analysis = analyze(car, MarketModels([car, *_market("ES", 20_000, 10, n=12)]))
+
+    assert ("suspicious_price" in analysis["warnings"]) is suspicious
+    assert (_listing_values(car, analysis)["net_margin"] is None) is suspicious
 
 
 @pytest.mark.parametrize(
@@ -379,8 +389,8 @@ def test_the_sale_is_priced_to_compete_not_at_the_average() -> None:
     ads = [_row(20 + i, "ES", 15_000 + 500 * i, km=None) for i in range(9)]
     analysis = analyze(car, MarketModels([car, *ads]))
     assert analysis["markets"]["ES"]["value"] == 17_000
-    assert analysis["markets"]["ES"]["sale_value"] == 16_000
-    assert analysis["destinations"][0]["sale_value"] == 16_000
+    assert analysis["markets"]["ES"]["sale_value"] == 15_500
+    assert analysis["destinations"][0]["sale_value"] == 15_500
 
 
 def test_wider_search_when_the_closest_cars_are_too_few() -> None:

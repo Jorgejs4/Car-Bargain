@@ -77,20 +77,21 @@ def test_trained_detector_decides_and_descriptions_name_the_damage() -> None:
     )
 
     with np.load(DAMAGE_WEIGHTS_PATH) as data:
-        weights, bias = data["weights"], float(data["bias"])
-    assert weights.shape == (512,)
+        weights, bias = data["weights"], data["bias"]
+    assert weights.shape == (2, 512) and bias.shape == (2,)
 
     analyzer = VisionAnalyzer.__new__(VisionAnalyzer)  # sin cargar el modelo de 91 MB
     analyzer._exterior = (list(_EXTERIOR), load_label_vectors()["exterior"])
     analyzer._damage = (weights, bias)
-    direction = weights / np.linalg.norm(weights)
+    scratches, crashes = weights / np.linalg.norm(weights, axis=1, keepdims=True)
 
-    analyzer._last_image = ("golpe.jpg", direction)
-    damaged = analyzer.classify("golpe.jpg")
-    assert damaged.label != CLEAN and damaged.label in _EXTERIOR
-    assert damaged.probability > 0.5
+    for direction in (scratches, crashes):  # basta con que lo vea uno de los dos
+        analyzer._last_image = ("golpe.jpg", direction)
+        damaged = analyzer.classify("golpe.jpg")
+        assert damaged.label != CLEAN and damaged.label in _EXTERIOR
+        assert damaged.probability > 0.5
 
-    analyzer._last_image = ("sano.jpg", -direction)
+    analyzer._last_image = ("sano.jpg", -scratches - crashes)
     clean = analyzer.classify("sano.jpg")
     assert clean.label == CLEAN
     assert clean.probability > 0.5

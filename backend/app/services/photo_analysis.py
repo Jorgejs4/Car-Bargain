@@ -57,6 +57,11 @@ def aggregate_photo_signals(analyses: list[PhotoAnalysisResult]) -> dict | None:
     }
 
 
+def is_warning(label: str | None) -> bool:
+    """¿Se ve algún desperfecto? De las demás fotos basta el recuento de `photo_signals`."""
+    return bool(label) and label not in (CLEAN, INTERIOR_CLEAN) and not label.startswith("escena_")
+
+
 def without_photos(previous: dict | None) -> dict:
     """Señales de un anuncio cuyas fotos ya no existen: se conserva lo que se supiera."""
     return previous or {

@@ -634,7 +634,9 @@ Campos clave de un anuncio: `id`, `make`, `model`, `title`, `price.grossAmount`,
     reactiva `REMOVED` → `ACTIVE` con evento `REAPPEARED`).
   - `find_or_create_vehicle` con clave exacta amplia `(brand, model, generation,
     variant, year, fuel, transmission, power_kw)`; el matching fino es Fase 4.
-  - Snapshot SIEMPRE append-only (con `condition_signals` de texto + `raw_data`).
+  - Snapshot SIEMPRE append-only. `raw_data` lleva solo lo que no está en columnas
+    (`stored_data`) y las fotos solo cuando cambian: leerlas con `latest_photos`. Las señales
+    del texto van en `listings.text_signals`; `condition_signals` solo lo tienen los antiguos.
   - Eventos `LISTED`, `PRICE_CHANGED`, `MILEAGE_CHANGED`, `DESCRIPTION_CHANGED`.
   - Cada anuncio se procesa en un savepoint: si uno falla solo se omite (`skipped`);
     el resultado incluye los ids afectados para encolar tareas posteriores.
@@ -669,7 +671,7 @@ Campos clave de un anuncio: `id`, `make`, `model`, `title`, `price.grossAmount`,
   `cv_unavailable` sin romper el pipeline.
 - `app/services/listing_images.py` — `ensure_local_images(source, listing_id, urls)`:
   reutilizable por descarga y análisis; idempotente vía `manifest.json`.
-- `photo_analyses` (tabla nueva): resultado por foto con `label`, `probability`,
+- `photo_analyses` (tabla nueva): solo las fotos con algún aviso, con `label`, `probability`,
   `model_version`, `analyzed_at`; único por `(listing_id, image_url)`.
 - `app/services/photo_analysis.py` — agregación por anuncio → `listings.photo_signals`
   (`photo_damage_prob`, `has_visible_damage`, `damage_types`, `analyzed_images`) y

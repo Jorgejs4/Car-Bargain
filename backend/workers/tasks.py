@@ -11,7 +11,8 @@
 
 import logging
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -39,18 +40,20 @@ from app.services.alerts import EvalResult, evaluate_alerts
 from app.services.cash_price import cash_price, listed_price, newly_found_surcharge
 from app.services.detail_text import DetailBlockedError, fetch_listing_detail
 from app.services.email_sender import alert_mailbox, send_deal_email
-from app.services.ingest import ingest_listings
+from app.services.ingest import ingest_listings, latest_photos, stored_data
 from app.services.listing_images import delete_local_images, ensure_local_images
 from app.services.normalization import normalize_identity
 from app.services.photo_analysis import (
     aggregate_photo_signals,
     evaluate_damage_risk,
+    is_warning,
     without_photos,
 )
 from app.services.photo_value import PHOTO_VALUE_VERSION, photo_value
 from app.services.raw_store import save_raw
 from app.services.status import mark_unseen_as_stale
 from app.services.vision import (
+    MODEL_VERSION,
     VisionUnavailableError,
     analyze_image_file,
     get_vision_analyzer,
@@ -67,11 +70,13 @@ from scrapers.base.condition import (
 from scrapers.base.detail import html_to_text, seller_text
 from scrapers.base.interfaces import BaseScraper
 from scrapers.base.models import NormalizedListing
+from scrapers.base.slug import slug
 from scrapers.coches_net.scraper import CochesNetScraper
 from scrapers.mobile_de.scraper import MobileDeScraper
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select
 from sqlalchemy.orm import Session
 
+from workers import market_census
 from workers.celery_app import celery_app
 from workers.memory import return_free_memory
 
@@ -111,6 +116,16 @@ def _latest_snapshot(session: Session, listing_id: int) -> ListingSnapshot | Non
         .order_by(ListingSnapshot.scraped_at.desc())
         .limit(1)
     )
+
+
+def _photo_urls(session: Session, listing_id: int) -> tuple[str, str, list[str]] | None:
+    """Portal, identificador y fotos del anuncio, sin bajar lo demás."""
+    row = session.execute(
+        select(Listing.source, Listing.source_listing_id, latest_photos(Listing.id)).where(
+            Listing.id == listing_id
+        )
+    ).one_or_none()
+    return (row[0], row[1], list(row[2] or [])) if row else None
 
 
 def _risk(photo_signals: dict | None, text_signals: dict | None) -> tuple[Decimal, bool]:
@@ -161,12 +176,55 @@ def scrape_mobile_de(
     )
 
 
-def models_for_run(models: list[str], *, size: int, now: float | None = None) -> list[str]:
-    """Modelos de este turno. Rotan cada seis horas, sin guardar estado."""
-    if len(models) <= size:
-        return list(models)
-    start = int((time.time() if now is None else now) // (6 * 3600)) * size
-    return [models[(start + i) % len(models)] for i in range(size)]
+def followed_models(db: Session) -> list[str]:
+    """Los modelos a los que se dedican las búsquedas, elegidos con el censo y los resultados.
+
+    Mientras el censo no llega para todos se completa con los que más coches tienen ya.
+    """
+    size = settings.scraper_followed_models
+    results = results_by_model(db)
+    try:
+        client = _redis()
+        census = market_census.load(client)
+        week_ago = time.time() - 7 * 86_400
+        following = [m for m, at in _searched_at(_SPAIN_SEARCHES_KEY).items() if at > week_ago]
+    except redis.RedisError:
+        logger.warning("Redis no disponible: se siguen los modelos con más coches")
+        census, following = {}, []
+    models = market_census.choose(
+        census,
+        results,
+        _target_key,
+        size=size,
+        min_spain=settings.scraper_min_spain_ads,
+        following=following,
+    )
+    known = {_target_key(m) for m in census if "/" in m}
+    stocked = sorted(results.items(), key=lambda item: (-item[1][1], item[0]))
+    rest = [f"{slug(brand)}/{slug(model)}" for (brand, model), _ in stocked if (brand, model) not in known]
+    return models + rest[: size - len(models)]
+
+
+def results_by_model(db: Session) -> dict[tuple, tuple[int, int]]:
+    """Oportunidades y coches a la venta de cada modelo."""
+    good = Listing.net_margin >= settings.min_net_margin
+    totals: dict[tuple, tuple[int, int]] = {}
+    for brand, model, found, cars in db.execute(
+        select(Vehicle.brand, Vehicle.model, func.count().filter(good), func.count())
+        .join(Listing, Listing.vehicle_id == Vehicle.id)
+        .where(
+            Listing.status == ListingStatus.ACTIVE,
+            Listing.is_historical.is_(False),
+            Listing.duplicate_of_id.is_(None),
+            Vehicle.brand.is_not(None),
+            Vehicle.model.is_not(None),
+        )
+        .group_by(Vehicle.brand, Vehicle.model)
+    ):
+        key = _model_key(brand, model)
+        before = totals.get(key, (0, 0))
+        totals[key] = (before[0] + found, before[1] + cars)
+    return totals
 
 
 @celery_app.task(
@@ -181,14 +239,38 @@ def scrape_autoscout24(
     enqueue_image_downloads: bool = True,
 ) -> dict:
     """Busca en toda la UE los modelos que tocan en este turno e ingesta los anuncios."""
-    return _run_scrape(
+    with SessionLocal() as db:
+        followed = followed_models(db)
+    models = longest_unsearched(followed, _EUROPE_SEARCHES_KEY)[: settings.scraper_models_per_run]
+    summary = _run_scrape(
         "autoscout24",
         AutoScout24Scraper(),
         max_pages=max_pages,
         save_raw_response=save_raw_response,
         enqueue_image_downloads=enqueue_image_downloads,
-        scraper_kwargs={"country_codes": ["EU"], "models": models_for_run(settings.scraper_target_models, size=settings.scraper_models_per_run) or None},
+        scraper_kwargs={"country_codes": ["EU"], "models": models},
     )
+    if not summary.get("skipped"):
+        _note_search(_EUROPE_SEARCHES_KEY, models)
+    return summary
+
+
+@celery_app.task(name="scrape.market_census")
+def scrape_market_census() -> dict:
+    """Descubre qué modelos hay en el mercado y cuántos de cada uno."""
+    if not _acquire_lock("autoscout24"):
+        return {"skipped": True, "reason": "lock"}
+    try:
+        used = market_census.advance(
+            _redis(),
+            AutoScout24Scraper(),
+            requests=settings.scraper_census_requests,
+            min_spain=settings.scraper_min_spain_ads,
+        )
+    finally:
+        _release_lock("autoscout24")
+    logger.info("scrape.market_census: %s consultas", used)
+    return {"requests": used}
 
 
 @celery_app.task(
@@ -206,9 +288,13 @@ def scrape_autoscout24_spain() -> dict:
     """
     with SessionLocal() as db:
         cars = cars_by_year(db)
-    models = spain_models_for_run(
-        settings.scraper_target_models, cars, size=settings.scraper_spain_models_per_run
-    )
+        followed = followed_models(db)
+
+    def spanish(model: str) -> int:
+        return sum(spain for spain, _ in cars.get(_target_key(model), {}).values())
+
+    turn = longest_unsearched(followed, _SPAIN_SEARCHES_KEY, first=spanish)
+    models = turn[: settings.scraper_spain_models_per_run]
     years = sparse_years(cars, models)
     summary = _run_scrape(
         "autoscout24",
@@ -220,42 +306,47 @@ def scrape_autoscout24_spain() -> dict:
         scraper_kwargs={"country_codes": ["E"], "models": models, "years": years},
     )
     if not summary.get("skipped"):
-        _note_spain_search(models)
+        _note_search(_SPAIN_SEARCHES_KEY, models)
     return summary
 
 
 _SPAIN_SEARCHES_KEY = "scraper:spain:searched_at"
+_EUROPE_SEARCHES_KEY = "scraper:europe:searched_at"
+_COCHES_NET_SEARCHES_KEY = "scraper:coches_net:searched_at"  # marcas y familias
 
 
-# (año) -> [coches en España, anuncios en otros países]
-CarsByYear = dict[int, list[int]]
+def _searched_at(key: str) -> dict[str, float]:
+    return {name.decode(): float(at) for name, at in _redis().hgetall(key).items()}
 
 
-def spain_models_for_run(models: list[str], cars: dict[tuple, CarsByYear], *, size: int) -> list[str]:
-    """Los modelos que llevan más tiempo sin buscarse a fondo; a igualdad, los que tienen
-    menos coches en España.
+def longest_unsearched(
+    names: list[str], key: str, *, first: Callable[[str], float] = lambda _: 0
+) -> list[str]:
+    """Los que llevan más tiempo sin buscarse; a igualdad, los de menor `first`.
 
     Con turnos fijos, uno fallido dejaba a sus modelos dos días más sin coches, y repetir
     la tarea a mano buscaba los mismos.
     """
     try:
-        searched = {key.decode(): float(at) for key, at in _redis().hgetall(_SPAIN_SEARCHES_KEY).items()}
+        searched = _searched_at(key)
     except redis.RedisError:
-        logger.warning("Redis no disponible; los modelos rotan por horas")
-        return models_for_run(models, size=size)
-
-    def turn(model: str) -> tuple[float, int]:
-        spanish = sum(spain for spain, _ in cars.get(_target_key(model), {}).values())
-        return searched.get(model, 0.0), spanish
-
-    return sorted(models, key=turn)[:size]
+        logger.warning("Redis no disponible: los turnos rotan por horas")
+        turn = int(time.time() // (6 * 3600)) * settings.scraper_models_per_run % max(len(names), 1)
+        return names[turn:] + names[:turn]
+    return sorted(names, key=lambda name: (searched.get(name, 0.0), first(name)))
 
 
-def _note_spain_search(models: list[str]) -> None:
+def _note_search(key: str, names: list[str]) -> None:
+    if not names:
+        return
     try:
-        _redis().hset(_SPAIN_SEARCHES_KEY, mapping=dict.fromkeys(models, time.time()))
+        _redis().hset(key, mapping=dict.fromkeys(names, time.time()))
     except redis.RedisError:
-        logger.warning("No se pudo anotar la búsqueda a fondo en España")
+        logger.warning("No se pudo anotar la búsqueda en %s", key)
+
+
+# (año) -> [coches en España, anuncios en otros países]
+CarsByYear = dict[int, list[int]]
 
 
 def cars_by_year(db: Session) -> dict[tuple, CarsByYear]:
@@ -303,8 +394,9 @@ def _target_key(target: str) -> tuple:
 
 
 def _model_key(brand: str, model: str) -> tuple:
-    """La dirección del portal escribe "a-180" y el anuncio, "A 180"."""
-    identity = normalize_identity(brand=brand, model=model.replace("-", " "))
+    """La dirección del portal escribe "a-180" e "id-3"; el anuncio, "A 180" e "ID.3"."""
+    brand, model = (slug(name).replace("-", " ") for name in (brand, model))
+    identity = normalize_identity(brand=brand, model=model)
     return identity["brand"], identity["model"]
 
 
@@ -328,19 +420,46 @@ def scrape_coches_net(
     save_raw_response: bool = True,
     enqueue_image_downloads: bool = False,
 ) -> dict:
-    """Busca en coches.net la familia de modelos que toca en este turno.
+    """Busca en coches.net la marca que toca y, dentro, una familia con modelos seguidos.
 
+    Solo se guardan los coches de modelos seguidos: los demás no tendrían con qué compararse.
     No encola las fichas: `text.enrich_pending` lee unas pocas con su propio cupo.
     """
-    return _run_scrape(
+    with SessionLocal() as db:
+        followed = {_target_key(model) for model in followed_models(db)}
+    brands = sorted({brand for brand, _ in followed})
+    if not brands:
+        return {"source": "coches_net", "skipped": True, "reason": "sin modelos"}
+    brand = longest_unsearched(brands, _COCHES_NET_SEARCHES_KEY)[0]
+    searched = [brand]
+
+    def choose_family(ads: Counter) -> str | None:
+        cars: Counter = Counter()
+        for (family, model), n in ads.items():
+            if _model_key(brand, model) in followed:
+                cars[family] += n
+        order = longest_unsearched(sorted(cars), _COCHES_NET_SEARCHES_KEY, first=lambda f: -cars[f])
+        searched.extend(order[:1])
+        return order[0] if order else None
+
+    summary = _run_scrape(
         "coches_net",
         CochesNetScraper(),
         max_pages=max_pages,
         save_raw_response=save_raw_response,
         enqueue_image_downloads=enqueue_image_downloads,
         unique_cars=True,
-        scraper_kwargs={"models": models_for_run(settings.coches_net_target_models, size=1)},
+        keep=lambda ad: _model_key(ad.brand, ad.model) in followed,
+        scraper_kwargs={"brand": _coches_net_brand(brand), "choose_family": choose_family},
     )
+    if not summary.get("skipped"):
+        _note_search(_COCHES_NET_SEARCHES_KEY, searched)
+    return summary
+
+
+def _coches_net_brand(brand: str) -> str:
+    """Escribe los espacios con guion bajo ("land_rover") y conserva los guiones."""
+    return "_".join(slug(word) for word in brand.split())
 
 
 def _run_scrape(
@@ -351,6 +470,7 @@ def _run_scrape(
     save_raw_response: bool,
     enqueue_image_downloads: bool,
     unique_cars: bool = False,
+    keep: Callable[[NormalizedListing], bool] | None = None,
     scraper_kwargs: dict | None = None,
 ) -> dict:
     """Ejecuta un scraper genérico: lock → fetch → ingesta → imágenes → resumen."""
@@ -365,6 +485,8 @@ def _run_scrape(
 
     try:
         listings = scraper.run(max_pages=max_pages, on_page=_save_raw, **(scraper_kwargs or {}))
+        if keep is not None:
+            listings = [listing for listing in listings if keep(listing)]
         if unique_cars:
             listings = _unique_cars(listings)
 
@@ -564,14 +686,7 @@ def _read_detail(listing_id: int) -> dict:
                     seller_comment=seller_comment,
                     seller_type=listing.seller_type,
                     location=latest.location,
-                    condition_signals=signals,
-                    raw_data={
-                        **known,
-                        "detail_enriched": True,
-                        "price": float(price) if price is not None else None,
-                        "financed_price": financed,
-                        **read,
-                    },
+                    raw_data=stored_data({**known, "financed_price": financed, **read}),
                 )
             )
             # Leer la ficha por primera vez no es un cambio hecho por el vendedor.
@@ -692,17 +807,12 @@ def download_listing_images(listing_id: int) -> dict:
     """
     db = SessionLocal()
     try:
-        listing = db.get(Listing, listing_id)
-        if listing is None:
-            return {"listing_id": listing_id, "status": "not_found", "downloaded": 0, "failed": 0}
-        snapshot = _latest_snapshot(db, listing.id)
-        if snapshot is None:
-            return {"listing_id": listing_id, "status": "no_snapshot", "downloaded": 0, "failed": 0}
-        urls = list((snapshot.raw_data or {}).get("image_urls") or [])
-        source = listing.source
-        source_listing_id = listing.source_listing_id
+        found = _photo_urls(db, listing_id)
     finally:
         db.close()
+    if found is None:
+        return {"listing_id": listing_id, "status": "not_found", "downloaded": 0, "failed": 0}
+    source, source_listing_id, urls = found
 
     if not urls:
         return {"listing_id": listing_id, "status": "no_images", "downloaded": 0, "failed": 0}
@@ -752,17 +862,12 @@ def analyze_listing_images(listing_id: int) -> dict:
 
     db = SessionLocal()
     try:
-        listing = db.get(Listing, listing_id)
-        if listing is None:
-            return {"listing_id": listing_id, "status": "not_found", "analyzed": 0, "failed": 0}
-        snapshot = _latest_snapshot(db, listing.id)
-        if snapshot is None:
-            return {"listing_id": listing_id, "status": "no_snapshot", "analyzed": 0, "failed": 0}
-        urls = list((snapshot.raw_data or {}).get("image_urls") or [])
-        source = listing.source
-        source_listing_id = listing.source_listing_id
+        found = _photo_urls(db, listing_id)
     finally:
         db.close()
+    if found is None:
+        return {"listing_id": listing_id, "status": "not_found", "analyzed": 0, "failed": 0}
+    source, source_listing_id, urls = found
 
     sample = _photo_sample(urls)
     local = ensure_local_images(source, source_listing_id, sample)
@@ -774,9 +879,8 @@ def analyze_listing_images(listing_id: int) -> dict:
     paths_by_url = {image["url"]: image["local_path"] for image in local["images"]}
 
     # Exterior e interior tienen su propio detector; motor, documentos y otras
-    # fotos solo se guardan con la escena reconocida.
+    # fotos no se miran más.
     damage_results: dict[str, PhotoAnalysisResult] = {}
-    scene_results: dict[str, str] = {}
     vectors: dict[str, list] = {"exterior": [], "interior": []}
     skipped_scenes = 0
     failed = 0
@@ -791,7 +895,6 @@ def analyze_listing_images(listing_id: int) -> dict:
             elif scene == "interior":
                 damage_results[url] = analyzer.classify_interior(image_path)
             else:
-                scene_results[url] = scene
                 skipped_scenes += 1
             if scene in vectors:
                 vectors[scene].append(analyzer.encode(image_path))
@@ -814,37 +917,22 @@ def analyze_listing_images(listing_id: int) -> dict:
     try:
         now = datetime.now(timezone.utc)
 
-        def _upsert_analysis(url: str, label: str, prob: float) -> None:
-            row = db.scalar(
-                select(PhotoAnalysis).where(
-                    PhotoAnalysis.listing_id == listing_id,
-                    PhotoAnalysis.image_url == url,
-                )
-            )
-            if row is None:
+        # Solo las fotos con algún aviso, y solo las de este análisis: una fila por cada foto
+        # sana llenaba la base de datos sin decir nada que no esté en `photo_signals`.
+        db.execute(delete(PhotoAnalysis).where(PhotoAnalysis.listing_id == listing_id))
+        for url, result in damage_results.items():
+            if is_warning(result.label):
                 db.add(
                     PhotoAnalysis(
                         listing_id=listing_id,
                         image_url=url,
                         local_path=paths_by_url[url] if settings.cv_keep_photos else None,
-                        label=label,
-                        probability=Decimal(str(prob)),
+                        label=result.label,
+                        probability=Decimal(str(result.probability)),
                         model_version=analyzer.model_version,
                         analyzed_at=now,
                     )
                 )
-            else:
-                row.local_path = paths_by_url[url] if settings.cv_keep_photos else None
-                row.label = label
-                row.probability = Decimal(str(prob))
-                row.model_version = analyzer.model_version
-                row.analyzed_at = now
-
-        for url, result in damage_results.items():
-            _upsert_analysis(url, result.label, result.probability)
-
-        for url, scene in scene_results.items():
-            _upsert_analysis(url, f"escena_{scene}", 1.0)
 
         latest = _latest_snapshot(db, listing_id)
         listing = db.get(Listing, listing_id)
@@ -889,6 +977,9 @@ def analyze_listing_images(listing_id: int) -> dict:
 def analyze_pending_listings(limit: int = settings.cv_listings_per_run) -> dict:
     """Encola los anuncios sin la nota de fotos actual: activos primero, luego el histórico.
 
+    Después de los activos sin nota van los que miró un detector de daños anterior: conservan
+    la nota, que cuenta para el precio, hasta que les toque.
+
     En 0,2 vCPU salen unos 460 coches por hora; lo que no dé tiempo a mirar caduca
     y se vuelve a encolar en el turno siguiente.
     """
@@ -900,16 +991,20 @@ def analyze_pending_listings(limit: int = settings.cv_listings_per_run) -> dict:
         return {"status": "cv_unavailable", "enqueued": 0}
 
     db = SessionLocal()
+    active = Listing.status == ListingStatus.ACTIVE
+    unvalued = (
+        func.coalesce(Listing.photo_signals["value_version"].astext, "") != PHOTO_VALUE_VERSION
+    )
     try:
         candidates = db.scalars(
             select(Listing.id)
             .where(
-                func.coalesce(Listing.photo_signals["value_version"].astext, "")
-                != PHOTO_VALUE_VERSION,
+                or_(unvalued, active & (Listing.photo_signals["model_version"].astext != MODEL_VERSION)),
                 Listing.duplicate_of_id.is_(None),
             )
             .order_by(
-                (Listing.status == ListingStatus.ACTIVE).desc(),
+                active.desc(),
+                unvalued.desc(),
                 Listing.cross_border_margin.desc().nullslast(),
                 Listing.id.desc(),
             )

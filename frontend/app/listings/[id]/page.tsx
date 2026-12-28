@@ -155,7 +155,7 @@ function Margin({ value }: { value: number }) {
 
 const MARKET_WARNINGS: Record<MarketWarning, string> = {
   suspicious_price:
-    "El precio se aleja mucho del de mercado. Suele deberse a un dato erróneo o a un problema no contado: compruébalo antes de tratarlo como oportunidad.",
+    "El precio se aleja demasiado del de mercado, así que no cuenta como oportunidad. Suele esconder un dato erróneo, un problema no contado o una estafa: no pagues nada por adelantado sin ver el coche y sus papeles.",
   auction: "Es una subasta: el precio es la puja actual, no lo que costará el coche.",
   new_vehicle_vat:
     "Con 6.000 km o menos puede contar como vehículo nuevo y pagar el IVA en destino. Los costes no lo incluyen.",
@@ -342,7 +342,7 @@ function ConditionPanel({ listing }: { listing: ListingDetail }) {
           )}
           {listing.photo_analyses.length > 0 && (
             <details className="mt-3 text-sm">
-              <summary className={linkClass}>Resultado de cada foto</summary>
+              <summary className={linkClass}>Fotos con avisos ({listing.photo_analyses.length})</summary>
               <ul className="mt-2 divide-y divide-line">
                 {listing.photo_analyses.map((analysis, i) => (
                   <li key={analysis.id} className="flex justify-between gap-4 py-2">

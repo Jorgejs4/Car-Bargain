@@ -5,7 +5,9 @@
   y conserva la traza en `vehicle_matches`.
 - Snapshots append-only (nunca se sobrescriben). Solo se añade uno cuando cambia algo:
   ver otra vez el mismo anuncio actualiza `last_seen_at` y nada más.
-- `condition_signals` de texto (lexicón DE/ES) en cada snapshot, con `confidence`+`source`.
+- Cada snapshot guarda solo lo que no está en otro sitio (`stored_data`): el plan gratuito de
+  Neon da 1 GB. Las direcciones de las fotos, solo cuando cambian (`latest_photos`).
+- Señales del texto (lexicón DE/ES) en `listings.text_signals`, con `confidence`+`source`.
 - Emite eventos `LISTED`, `PRICE_CHANGED`, `MILEAGE_CHANGED`, `DESCRIPTION_CHANGED`, `REAPPEARED`, `STATUS_CHANGED`.
 
 Se trabaja por bloques: una lectura previa de lo que ya existe y escrituras agrupadas.
@@ -24,7 +26,7 @@ from decimal import Decimal
 from scrapers.base.condition import extract_condition_signals, languages_for_country
 from scrapers.base.detail import seller_text
 from scrapers.base.models import NormalizedListing
-from sqlalchemy import literal_column, select
+from sqlalchemy import func, literal_column, select
 from sqlalchemy.orm import Session, defer
 
 from app.models import (
@@ -49,6 +51,8 @@ _BATCH_SIZE = 100
 
 # Datos que solo trae la ficha en alguno de los portales.
 _READ_IN_DETAIL = ("co2_g_km", "weight_kg", "transmission")
+# Lo único que se compara con el anuncio anterior: el resto ni se pide a la base de datos.
+_COMPARED = (*_READ_IN_DETAIL, "fuel", "year", "specs", "financed_price")
 
 
 def _condition_signals_for(nl: NormalizedListing) -> dict:
@@ -87,8 +91,34 @@ class _Seen:
     title: str | None
     description: str | None
     seller_comment: str | None
-    raw_data: dict | None  # sin `image_urls`
+    raw_data: dict | None  # solo `_COMPARED`
     images: str  # huella de las direcciones de las fotos
+
+
+# Lo que `listings` o las columnas del snapshot ya tienen.
+_IN_COLUMNS = {
+    *("source", "source_listing_id", "url", "country", "is_historical", "published_at"),
+    *("scraped_at", "price", "currency", "mileage", "title", "description", "seller_comment"),
+    *("seller_type", "city"),
+}
+_STORED = NormalizedListing.model_fields.keys() - _IN_COLUMNS - {"image_urls"}
+
+
+def stored_data(raw: dict) -> dict:
+    """Lo que se guarda en `raw_data`: ni lo que ya está en columnas, ni vacíos, ni las fotos."""
+    return {name: value for name, value in raw.items() if name in _STORED and value not in (None, {})}
+
+
+def latest_photos(listing_id):
+    """Direcciones de las fotos de un anuncio (subconsulta): están en el último snapshot que las trae."""
+    urls = ListingSnapshot.raw_data["image_urls"]
+    return (
+        select(urls)
+        .where(ListingSnapshot.listing_id == listing_id, func.jsonb_typeof(urls) == "array")
+        .order_by(ListingSnapshot.scraped_at.desc(), ListingSnapshot.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
 
 
 def _images_key(urls: list[str]) -> str:
@@ -97,11 +127,12 @@ def _images_key(urls: list[str]) -> str:
 
 # La misma huella, calculada en la base de datos ("C" ordena como Python).
 _IMAGES_KEY_SQL = """md5(coalesce((
-    select string_agg(distinct url collate "C", E'\\n' order by url collate "C")
-    from jsonb_array_elements_text(
-        case jsonb_typeof(listing_snapshots.raw_data->'image_urls')
-        when 'array' then listing_snapshots.raw_data->'image_urls' else '[]' end
-    ) url
+    select string_agg(distinct photo collate "C", E'\\n' order by photo collate "C")
+    from jsonb_array_elements_text((
+        select raw_data->'image_urls' from listing_snapshots
+        where listing_id = listings.id and jsonb_typeof(raw_data->'image_urls') = 'array'
+        order by scraped_at desc, id desc limit 1
+    )) photos(photo)
 ), ''))"""
 
 
@@ -119,13 +150,15 @@ def _load_known(session: Session, batch: list[NormalizedListing]) -> _Known:
     for nl in batch:
         ids_by_source.setdefault(nl.source, set()).add(nl.source_listing_id)
     listings: dict[tuple[str, str], Listing] = {}
+    images: dict[int, str] = {}
     for source, source_ids in ids_by_source.items():
-        for listing in session.scalars(
-            select(Listing)
+        for listing, key in session.execute(
+            select(Listing, literal_column(_IMAGES_KEY_SQL))
             .where(Listing.source == source, Listing.source_listing_id.in_(source_ids))
             .options(defer(Listing.market_analysis))
         ):
             listings[(listing.source, listing.source_listing_id)] = listing
+            images[listing.id] = key
     if not listings:
         return _Known(listings, {}, {})
 
@@ -139,8 +172,9 @@ def _load_known(session: Session, batch: list[NormalizedListing]) -> _Known:
             ListingSnapshot.title,
             ListingSnapshot.description,
             ListingSnapshot.seller_comment,
-            ListingSnapshot.raw_data.op("-")("image_urls").label("raw_data"),
-            literal_column(_IMAGES_KEY_SQL).label("images"),
+            func.jsonb_build_object(
+                *(part for name in _COMPARED for part in (name, ListingSnapshot.raw_data[name]))
+            ).label("raw_data"),
         )
         .where(ListingSnapshot.listing_id.in_(listing_ids))
         .distinct(ListingSnapshot.listing_id)
@@ -151,7 +185,7 @@ def _load_known(session: Session, batch: list[NormalizedListing]) -> _Known:
     matches = session.scalars(select(VehicleMatch).where(VehicleMatch.listing_id.in_(listing_ids)))
     return _Known(
         listings,
-        {row.listing_id: _Seen(*row[1:]) for row in snapshots},
+        {row.listing_id: _Seen(*row[1:], images[row.listing_id]) for row in snapshots},
         {match.listing_id: match for match in matches},
     )
 
@@ -209,9 +243,12 @@ def _price(nl: NormalizedListing) -> Decimal:
 
 def _append_snapshot(
     session: Session, listing: Listing, nl: NormalizedListing, known: _Known
-) -> dict:
-    signals = _condition_signals_for(nl)
-    raw_data = nl.model_dump(mode="json")
+) -> None:
+    latest = known.snapshots.get(listing.id)
+    photos = _images_key(nl.image_urls)
+    raw_data = stored_data(nl.model_dump(mode="json"))
+    if latest is None or latest.images != photos:
+        raw_data["image_urls"] = nl.image_urls
     snapshot = ListingSnapshot(
         listing_id=listing.id,
         scraped_at=nl.scraped_at,
@@ -223,11 +260,9 @@ def _append_snapshot(
         seller_comment=nl.seller_comment,
         seller_type=nl.seller_type,
         location=nl.city,
-        condition_signals=signals,
         raw_data=raw_data,
     )
     session.add(snapshot)
-    latest = known.snapshots.get(listing.id)
     if latest is None or snapshot.scraped_at >= latest.scraped_at:
         known.snapshots[listing.id] = _Seen(
             snapshot.scraped_at,
@@ -237,9 +272,8 @@ def _append_snapshot(
             nl.description,
             nl.seller_comment,
             raw_data,
-            _images_key(nl.image_urls),
+            photos,
         )
-    return signals
 
 
 def _keep_seller_text(nl: NormalizedListing, prev: _Seen | None) -> NormalizedListing:
@@ -434,12 +468,12 @@ def _ingest_batch(
             if _detail_outdated(listing, prev_snapshot, nl, prev_status):
                 listing.text_signals = {**listing.text_signals, "detail_outdated": True}
         if _snapshot_needed(prev_snapshot, nl):
-            signals = _append_snapshot(session, listing, nl, known)
+            _append_snapshot(session, listing, nl, known)
             totals.snapshots_appended += 1
             # El análisis de la ficha (texto completo y estado declarado) es mejor
             # que el del listado: no se degrada en cada pasada del scraper.
             if not (listing.text_signals or {}).get("detail_fetched"):
-                listing.text_signals = signals
+                listing.text_signals = _condition_signals_for(nl)
         events = _emit_events(
             session, listing, nl, prev_snapshot, created=created, prev_status=prev_status
         )

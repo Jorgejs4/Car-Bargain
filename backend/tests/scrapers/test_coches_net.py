@@ -160,7 +160,7 @@ def test_scraper_full_pipeline(fixture_state) -> None:
         return httpx.Response(200, text=html)
 
     scraper = CochesNetScraper(client=httpx.Client(transport=httpx.MockTransport(handler)))
-    listings = scraper.run(max_pages=1)
+    listings = scraper.run("ds", lambda _: None)
 
     assert len(listings) == 2
     first = next(l for l in listings if l.source_listing_id == "71090895")
@@ -177,7 +177,7 @@ def test_scraper_raises_on_blocked_page() -> None:
 
     scraper = CochesNetScraper(client=httpx.Client(transport=httpx.MockTransport(handler)))
     with pytest.raises(RuntimeError, match="anti-bot"):
-        scraper.run()
+        scraper.run("ds", lambda _: None)
 
 
 def test_scraper_propagates_403() -> None:
@@ -186,21 +186,21 @@ def test_scraper_propagates_403() -> None:
 
     scraper = CochesNetScraper(client=httpx.Client(transport=httpx.MockTransport(handler)))
     with pytest.raises(RuntimeError, match="403"):
-        scraper.run()
+        scraper.run("ds", lambda _: None)
 
 
 def test_scraper_build_url_pagination() -> None:
-    assert CochesNetScraper._build_url(1) == "https://www.coches.net/segunda-mano/"
-    assert CochesNetScraper._build_url(3) == "https://www.coches.net/segunda-mano/?pg=3"
+    assert CochesNetScraper._build_url(1, "bmw") == "https://www.coches.net/bmw/segunda-mano/"
     assert (
         CochesNetScraper._build_url(2, "bmw/serie_3")
         == "https://www.coches.net/bmw/serie_3/segunda-mano/?pg=2"
     )
 
 
-def _full_page(first_id: int, size: int = 35) -> str:
-    items = [_listing_record(id=str(first_id + i)) for i in range(size)]
-    return _srp_html_from_state({"initialResults": {"items": items}})
+def _page(first_id: int, model: str = "A4", size: int = 35) -> str:
+    items = [_listing_record(id=str(first_id + i), make="Audi", model=model) for i in range(size)]
+    links = "".join(f'<a href="/audi/{name}/segunda-mano/">' for name in ("a4", "a3", "diesel"))
+    return links + _srp_html_from_state({"initialResults": {"items": items}})
 
 
 def _scraper_with(pages) -> tuple[CochesNetScraper, list[str]]:
@@ -216,29 +216,53 @@ def _scraper_with(pages) -> tuple[CochesNetScraper, list[str]]:
     return CochesNetScraper(client=client, delay=0), urls
 
 
-def test_scraper_goes_through_the_pages_of_each_model() -> None:
-    # La segunda página del primer modelo viene a medias: es la última.
-    scraper, urls = _scraper_with([_full_page(0), _full_page(100, 3), httpx.Response(404), _full_page(200, 2)])
-    listings = scraper.run(max_pages=5, models=["audi/a4", "audi/no_existe", "audi/a3"])
-    assert len(listings) == 40
+def _first(families):
+    return next(iter(families))[0]
+
+
+def test_scraper_takes_the_families_from_the_page_of_the_brand() -> None:
+    scraper, urls = _scraper_with([_page(0), _page(100), _page(200, size=3)])
+    offered = []
+
+    def choose(families):
+        offered.extend(families.items())
+        return _first(families)
+
+    listings = scraper.run("audi", choose, max_pages=5)
+    assert offered == [(("audi/a4", "A4"), 35)]
+    assert len(listings) == 73
+    # La segunda página de la familia viene a medias: es la última.
     assert [url.removeprefix("https://www.coches.net/") for url in urls] == [
+        "audi/segunda-mano/",
         "audi/a4/segunda-mano/",
         "audi/a4/segunda-mano/?pg=2",
-        "audi/no_existe/segunda-mano/",
-        "audi/a3/segunda-mano/",
     ]
 
 
+def test_scraper_survives_a_brand_or_family_that_does_not_exist() -> None:
+    scraper, _ = _scraper_with([httpx.Response(404)])
+    assert scraper.run("ds_automobiles", _first, max_pages=4) == []
+    scraper, urls = _scraper_with([_page(0), httpx.Response(404)])
+    assert len(scraper.run("audi", _first, max_pages=4)) == 35
+    assert len(urls) == 2
+
+
+def test_scraper_reads_only_the_brand_when_no_family_is_chosen() -> None:
+    scraper, urls = _scraper_with([_page(0)])
+    assert len(scraper.run("audi", lambda _: None, max_pages=4)) == 35
+    assert len(urls) == 1
+
+
 def test_scraper_never_asks_for_pages_that_robots_forbids() -> None:
-    scraper, urls = _scraper_with([_full_page(i * 100) for i in range(10)])
-    scraper.run(max_pages=10, models=["audi/a4"])
-    assert len(urls) == 6
+    scraper, urls = _scraper_with([_page(i * 100) for i in range(12)])
+    scraper.run("audi", _first, max_pages=12)
+    assert len(urls) == 7  # la marca y seis de la familia
 
 
 def test_scraper_stops_at_the_first_block_and_keeps_what_it_read() -> None:
     blocked = FIXTURE_BLOCKED.read_text(encoding="utf-8")
-    scraper, urls = _scraper_with([_full_page(0), blocked])
-    assert len(scraper.run(max_pages=4, models=["audi/a4", "audi/a3"])) == 35
+    scraper, urls = _scraper_with([_page(0), blocked])
+    assert len(scraper.run("audi", _first, max_pages=4)) == 35
     assert len(urls) == 2
 
 
