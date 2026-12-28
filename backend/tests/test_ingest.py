@@ -64,7 +64,11 @@ def test_ingest_creates_listing_vehicle_snapshot_and_listed_event(db_session) ->
 
     snapshot = db_session.scalar(select(ListingSnapshot))
     assert snapshot.price == nl.price
-    assert snapshot.raw_data["source_listing_id"] == "1001"
+    # Solo lo que no está ya en columnas; las fotos, porque es la primera vez.
+    assert snapshot.raw_data == {
+        "brand": "Volkswagen", "model": "Golf", "year": 2013, "fuel": "petrol",
+        "transmission": "manual", "power_kw": 100.0, "image_urls": [],
+    }
 
     event = db_session.scalar(select(ListingEvent))
     assert event.event_type == ListingEventType.LISTED
@@ -203,13 +207,12 @@ def test_ingest_skips_only_the_bad_listing(db_session) -> None:
     assert _count(db_session, ListingSnapshot) == 2
 
 
-def test_snapshot_includes_condition_signals_from_text(db_session) -> None:
+def test_text_signals_come_from_the_ad(db_session) -> None:
     nl = _make_nl(description="Unfallwagen, Motorschaden, Rost am Heck, Kratzer")
     ingest_listings(db_session, [nl])
     db_session.commit()
 
-    snapshot = db_session.scalar(select(ListingSnapshot))
-    signals = snapshot.condition_signals
+    signals = db_session.scalar(select(Listing)).text_signals
     assert signals is not None
     assert signals["has_accident"] is True
     assert signals["has_engine_issue"] is True
@@ -220,12 +223,12 @@ def test_snapshot_includes_condition_signals_from_text(db_session) -> None:
     assert "Unfallwagen" in signals["keywords_found"]
 
 
-def test_snapshot_condition_signals_unknown_when_no_evidence(db_session) -> None:
+def test_text_signals_unknown_when_no_evidence(db_session) -> None:
     nl = _make_nl(title="VW Golf GTI", description="TÜV neu, Sommerreifen, Klima")
     ingest_listings(db_session, [nl])
     db_session.commit()
 
-    signals = db_session.scalar(select(ListingSnapshot)).condition_signals
+    signals = db_session.scalar(select(Listing)).text_signals
     assert signals["accident_free"] is False
     assert signals["has_accident"] is False
     assert signals["text_contradiction"] is False
@@ -493,7 +496,7 @@ def test_specs_are_saved_once_known_and_then_kept(db_session) -> None:
         at = datetime.now(timezone.utc) + timedelta(hours=hours)
         ingest_listings(db_session, [_make_nl(scraped_at=at, specs=specs)])
         raws = db_session.scalars(select(ListingSnapshot.raw_data).order_by(ListingSnapshot.id))
-        return [raw["specs"] for raw in raws]
+        return [raw.get("specs", {}) for raw in raws]
 
     assert seen(0, {}) == [{}]
     assert seen(6, {"generation": 136}) == [{}, {"generation": 136}]
@@ -501,3 +504,39 @@ def test_specs_are_saved_once_known_and_then_kept(db_session) -> None:
     assert len(seen(12, {})) == 2
     assert len(seen(18, {"generation": 140})) == 2
     assert seen(24, {"body": 1})[-1] == {"generation": 136, "body": 1}
+
+
+def test_photos_are_saved_only_when_they_change(db_session) -> None:
+    from app.services.listings_query import get_listing_detail, list_listings
+
+    start = datetime(2026, 8, 1, tzinfo=timezone.utc)
+    steps = [
+        ({"price": 12_000}, ["https://x/1.jpg", "https://x/2.jpg"]),
+        ({"price": 11_000}, ["https://x/1.jpg", "https://x/2.jpg"]),
+        ({"price": 11_000}, ["https://x/3.jpg"]),
+        ({"price": 10_000}, ["https://x/3.jpg"]),
+        ({"price": 10_000}, []),
+        ({"price": 9_000}, []),
+    ]
+    for day, (data, photos) in enumerate(steps):
+        ad = _make_nl(scraped_at=start + timedelta(days=day), image_urls=photos, **data)
+        assert ingest_listings(db_session, [ad]).snapshots_appended == 1
+        # La web enseña siempre las actuales, estén en el último snapshot o en uno anterior.
+        db_session.expire_all()
+        items, _ = list_listings(db_session)
+        assert items[0]["image_urls"] == photos
+        assert get_listing_detail(db_session, items[0]["id"])["image_urls"] == photos
+
+    raws = db_session.scalars(select(ListingSnapshot.raw_data).order_by(ListingSnapshot.id)).all()
+    assert ["image_urls" in raw for raw in raws] == [True, False, True, False, True, False]
+
+
+def test_ads_saved_the_old_way_are_not_repeated(db_session) -> None:
+    """Los snapshots anteriores a este formato llevan todos los campos y las fotos."""
+    ad = _make_nl(image_urls=["https://x/1.jpg"])
+    ingest_listings(db_session, [ad])
+    snapshot = db_session.scalar(select(ListingSnapshot))
+    snapshot.raw_data = ad.model_dump(mode="json")
+    db_session.flush()
+    result = ingest_listings(db_session, [ad])
+    assert (result.snapshots_appended, result.changed_listing_ids) == (0, [])

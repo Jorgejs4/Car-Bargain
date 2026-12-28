@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from pathlib import Path
 
 import httpx
@@ -138,7 +139,9 @@ def test_scrape_autoscout24_task_ingests(monkeypatch) -> None:
     scraper = AutoScout24Scraper(
         client=httpx.Client(transport=httpx.MockTransport(handler)), country_delay=0
     )
-    monkeypatch.setattr(tasks, "models_for_run", lambda models, size: ["bmw/320"])
+    monkeypatch.setattr(tasks, "followed_models", lambda db: ["bmw/320"])
+    monkeypatch.setattr(tasks, "_searched_at", lambda key: {})
+    monkeypatch.setattr(tasks, "_note_search", lambda key, names: None)
     monkeypatch.setattr(tasks, "AutoScout24Scraper", lambda **kwargs: scraper)
     monkeypatch.setattr(tasks, "save_raw", lambda *a, **k: None)
 
@@ -171,8 +174,18 @@ def test_scrape_coches_net_task_ingests(monkeypatch) -> None:
         "fixtures", "coches_net", "srp.json"
     ).read_text(encoding="utf-8"))
 
+    # Se siguen el DS 7 y el León: el DS 4 y el Ibiza del portal no interesan.
+    monkeypatch.setattr(tasks, "followed_models", lambda db: ["seat/leon", "ds/ds-7-crossback"])
+    ads = Counter({("ds/ds7", "DS 7 Crossback"): 3, ("ds/ds4", "DS 4"): 9})
+    asked: list[str] = []
+    noted: list[str] = []
+    monkeypatch.setattr(tasks, "_searched_at", lambda key: {})
+    monkeypatch.setattr(tasks, "_note_search", lambda key, names: noted.extend(names))
+
     class FakeCochesNetScraper:
-        def run(self, max_pages=1, on_page=None, models=None):
+        def run(self, brand, choose_family, max_pages=1, on_page=None):
+            asked.append(brand)
+            assert choose_family(ads) == "ds/ds7"
             from scrapers.coches_net.mapper import CochesNetMapper
             from scrapers.coches_net.parser import CochesNetParser
 
@@ -189,8 +202,8 @@ def test_scrape_coches_net_task_ingests(monkeypatch) -> None:
     result = tasks.scrape_coches_net(max_pages=1, enqueue_image_downloads=False)
 
     assert result["source"] == "coches_net"
-    assert result["listings"] == 2
-    assert result["listings_created"] == 2
+    assert result["listings_created"] == 1
+    assert (asked, noted) == (["ds"], ["ds", "ds/ds7"])
 
 
 def _make_committed_listing(raw_data: dict) -> int:
@@ -449,6 +462,29 @@ def test_analyze_listing_images_task(monkeypatch, tmp_path) -> None:
         assert listing.risk_score is not None
 
 
+def test_only_photos_with_a_warning_are_kept(monkeypatch, tmp_path) -> None:
+    from app.db.session import engine
+    from app.models import Listing, PhotoAnalysis
+    from workers import tasks
+
+    urls = [f"https://pictures.mobile.de/{i}" for i in range(3)]
+    listing_id = _make_committed_listing_with_images(tmp_path, urls)
+    monkeypatch.setattr("app.services.raw_store._DEFAULT_ROOT", tmp_path)
+    monkeypatch.setattr(tasks.settings, "cv_keep_photos", True)
+
+    def analyze(*results) -> tuple[list[str], int]:
+        monkeypatch.setattr(tasks, "get_vision_analyzer", lambda: _FakeAnalyzer(list(results)))
+        tasks.analyze_listing_images(listing_id)
+        with Session(engine) as db:
+            rows = select(PhotoAnalysis.image_url).where(PhotoAnalysis.listing_id == listing_id)
+            return list(db.scalars(rows)), db.get(Listing, listing_id).photo_signals["analyzed_images"]
+
+    clean = ("sin daños", 0.9)
+    assert analyze(clean, ("roces", 0.8), clean) == ([urls[1]], 3)
+    # Otro análisis sustituye al anterior: el detector nuevo ya no ve daño en esa foto.
+    assert analyze(clean, clean, clean) == ([], 3)
+
+
 def test_analyze_listing_images_text_photo_contradiction(monkeypatch, tmp_path) -> None:
     from datetime import datetime, timezone
 
@@ -547,6 +583,7 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
     from app.db.session import engine
     from app.models import Listing, ListingStatus
     from app.services.photo_value import PHOTO_VALUE_VERSION
+    from app.services.vision import MODEL_VERSION
     from workers import tasks
 
     def _listing(sid: str) -> int:
@@ -575,9 +612,13 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
     id_b = _listing("P-2")
     analyzed_id = _listing("P-3")
     repeated_id = _listing("P-4")
+    outdated_id = _listing("P-5")
 
     with Session(engine) as db:
-        db.get(Listing, analyzed_id).photo_signals = {"value_version": PHOTO_VALUE_VERSION}
+        done = {"value_version": PHOTO_VALUE_VERSION, "model_version": MODEL_VERSION}
+        db.get(Listing, analyzed_id).photo_signals = done
+        # Con nota, pero mirado por un detector de daños anterior: detrás de los que no la tienen.
+        db.get(Listing, outdated_id).photo_signals = done | {"model_version": "anterior"}
         # Puntuado con una versión anterior: hay que repetirlo.
         db.get(Listing, id_b).photo_signals = {"value_version": "photo-value-v0", "value": 0.1}
         db.get(Listing, archived_id).status = ListingStatus.REMOVED
@@ -592,20 +633,9 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
 
     result = tasks.analyze_pending_listings(limit=50)
 
-    assert result["enqueued"] == 3
-    assert enqueued == [id_b, id_a, archived_id]  # el histórico, al final
+    assert result["enqueued"] == 4
+    assert enqueued == [id_b, id_a, outdated_id, archived_id]  # el histórico, al final
     assert analyzed_id not in enqueued
-
-
-def test_models_rotate_and_cover_the_whole_list(monkeypatch) -> None:
-    from workers import tasks
-
-    models = [f"m/{i}" for i in range(20)]
-    turns = [tasks.models_for_run(models, size=5, now=turn * 6 * 3600) for turn in range(4)]
-    assert {model for turn in turns for model in turn} == set(models)
-    assert tasks.models_for_run(models, size=5, now=0) == tasks.models_for_run(
-        models, size=5, now=6 * 3600 - 1
-    )
 
 
 def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
@@ -738,7 +768,9 @@ def test_spain_is_searched_in_depth_without_repeating_cars(monkeypatch) -> None:
             return [ad("sevilla"), ad("madrid"), ad("otro", 60_000), ad("s1", None), ad("s2", None)]
 
     monkeypatch.setattr(tasks, "AutoScout24Scraper", FakeScraper)
-    monkeypatch.setattr(settings, "scraper_target_models", [f"m/{i}" for i in range(20)])
+    monkeypatch.setattr(tasks, "followed_models", lambda db: [f"m/{i}" for i in range(20)])
+    monkeypatch.setattr(tasks, "_searched_at", lambda key: {})
+    monkeypatch.setattr(tasks, "_note_search", lambda key, names: None)
 
     result = tasks.scrape_autoscout24_spain()
 
@@ -762,17 +794,17 @@ def test_spain_starts_with_the_models_not_searched_for_longest(monkeypatch) -> N
     monkeypatch.setattr(tasks, "_redis", FakeRedis)
     models = [f"m/{i}" for i in range(4)]
     # De "m/3" y "m/2" hay menos coches en España: van antes.
-    cars = {tasks._target_key(f"m/{i}"): {2020: [40 - i, 5]} for i in range(4)}
+    cars = {f"m/{i}": 40 - i for i in range(4)}
 
     seen = []
     for now in (100.0, 200.0, 300.0):
         monkeypatch.setattr(tasks.time, "time", lambda now=now: now)
-        turn = tasks.spain_models_for_run(models, cars, size=2)
-        tasks._note_spain_search(turn)
+        turn = tasks.longest_unsearched(models, "turnos", first=cars.get)[:2]
+        tasks._note_search("turnos", turn)
         seen.append(turn)
     assert seen == [["m/3", "m/2"], ["m/1", "m/0"], ["m/3", "m/2"]]
-    # Uno recién añadido a la lista va el primero.
-    assert tasks.spain_models_for_run([*models, "m/9"], cars, size=2) == ["m/9", "m/1"]
+    # Uno recién descubierto va el primero.
+    assert tasks.longest_unsearched([*models, "m/9"], "turnos", first=lambda _: 0)[:2] == ["m/9", "m/0"]
 
 
 @pytest.mark.parametrize("keep", [True, False])

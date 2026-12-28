@@ -7,21 +7,27 @@ Se propaga el error de fetch (403) sin silenciarlo.
 
 Para no saturar el portal se espera entre peticiones y se itera página a página.
 
-Con `models` se busca cada modelo en cada país. Es lo que permite valorar: un
-modelo local necesita varios anuncios del mismo coche en el mismo país.
+Se busca cada modelo en cada país. Es lo que permite valorar: un modelo local necesita varios
+anuncios del mismo coche en el mismo país. Qué modelos hay lo dice el propio portal en la
+página de cada marca (`brand_page`). La búsqueda sin marca (`/lst?`) la prohíbe su
+`robots.txt` y no se usa.
 """
 
+import json
 import logging
+import re
 import time
 import urllib.parse
 from collections.abc import Callable
+from dataclasses import dataclass
 
 import httpx
 
 from scrapers.autoscout24.mapper import AutoScout24Mapper
-from scrapers.autoscout24.parser import AutoScout24Parser
+from scrapers.autoscout24.parser import AutoScout24Parser, _extract_next_data
 from scrapers.base.interfaces import BaseMapper, BaseParser, BaseScraper
 from scrapers.base.models import NormalizedListing
+from scrapers.base.slug import slug
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +65,15 @@ class AutoScout24BlockedError(RuntimeError):
     """El portal rechaza las peticiones (403)."""
 
 
+@dataclass
+class BrandPage:
+    """Lo que dice el portal en la página de una marca, para España."""
+
+    total: int
+    brands: list[str]  # todas las del portal, primero las destacadas
+    models: list[str]  # "audi/a3", del más anunciado al que menos
+
+
 class AutoScout24Scraper(BaseScraper):
     """Orquesta la recolección de anuncios de AutoScout24.
 
@@ -92,21 +107,55 @@ class AutoScout24Scraper(BaseScraper):
         self._country_delay = country_delay
 
     @staticmethod
-    def _build_url(
-        page: int, country: str = "E", model: str | None = None, year: int | None = None
-    ) -> str:
+    def _build_url(page: int, country: str, model: str, year: int | None = None) -> str:
+        # Lo más nuevo primero, y sin los coches que el portal ya marca dañados.
         params = {
             "atype": "C",
             "cy": country,
             "page": str(page),
+            "sort": "age",
+            "desc": "1",
+            "damaged_listing": "exclude",
         }
-        if model is None:
-            return f"{SEARCH_URL}?{urllib.parse.urlencode(params)}"
-        # Lo más nuevo primero, y sin los coches que el portal ya marca dañados.
-        params |= {"sort": "age", "desc": "1", "damaged_listing": "exclude"}
         if year is not None:
             params |= {"fregfrom": str(year), "fregto": str(year)}
         return f"{SEARCH_URL}/{urllib.parse.quote(model)}?{urllib.parse.urlencode(params)}"
+
+    def _page_props(self, target: str, countries: str) -> dict:
+        time.sleep(self._country_delay)
+        html = self._fetch(self._build_url(1, countries, target))
+        return json.loads(_extract_next_data(html))["props"]["pageProps"]
+
+    def brand_page(self, brand: str) -> BrandPage | None:
+        """Cuántos coches hay de la marca en España, sus modelos y las demás marcas."""
+        try:
+            props = self._page_props(brand, "E")
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return None
+            raise
+        taxonomy = props.get("taxonomy") or {}
+        named = [*(taxonomy.get("topMakes") or []), *(taxonomy.get("makesSorted") or [])]
+        links = next(
+            (g["links"] for g in props.get("interlinking") or [] if g.get("id") == "topModels"), []
+        )
+        models = [re.search(r"/lst/([^/?]+/[^/?]+)$", link["url"]) for link in links]
+        return BrandPage(
+            total=int(props.get("numberOfResults") or 0),
+            brands=list(dict.fromkeys(slug(make["label"]) for make in named)),
+            models=list(dict.fromkeys(found[1] for found in models if found)),
+        )
+
+    def count(self, model: str, *, abroad: bool) -> int:
+        """Cuántos anuncios hay de un modelo en España, o en los demás países juntos."""
+        others = ",".join(code for code, _ in EU_COUNTRIES if code != "E")
+        try:
+            props = self._page_props(model, others if abroad else "E")
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 404:
+                return 0
+            raise
+        return int(props.get("numberOfResults") or 0)
 
     def _fetch(self, url: str) -> str:
         response = self._client.get(url)
@@ -120,18 +169,17 @@ class AutoScout24Scraper(BaseScraper):
 
     def run(
         self,
+        models: list[str],
         max_pages: int = 1,
         on_page: Callable[[int, str], None] | None = None,
         country_codes: list[str] | None = None,
-        models: list[str] | None = None,
         years: dict[str, list[int]] | None = None,
     ) -> list[NormalizedListing]:
         """Scrapea `max_pages` por cada país indicado.
 
         - `country_codes`: lista de códigos ISO (default: ["E"] para España).
           Pasar `None` para todos los países de la UE.
-        - `models`: modelos a buscar ("volkswagen/golf"); sin ellos, los anuncios
-          generales de cada país.
+        - `models`: modelos a buscar, como en la dirección del portal ("volkswagen/golf").
         - `years`: por modelo, años de matriculación que además se buscan aparte (unos
           40 anuncios de cada uno).
         - `on_page(page, html)`: se invoca con el raw de cada página.
@@ -146,7 +194,7 @@ class AutoScout24Scraper(BaseScraper):
         listings: list[NormalizedListing] = []
         searches = [
             (model, cy, year)
-            for model in models or [None]
+            for model in models
             for cy in country_codes
             for year in (None, *(years or {}).get(model, []))
         ]
@@ -178,7 +226,7 @@ class AutoScout24Scraper(BaseScraper):
                             )
                     logger.info(
                         "autoscout24 %s cy=%s año=%s p=%d → %d anuncios (mapeados: %d)",
-                        model or "general",
+                        model,
                         cy,
                         year or "todos",
                         page,
@@ -195,6 +243,6 @@ class AutoScout24Scraper(BaseScraper):
             except Exception:
                 if single_search:
                     raise
-                logger.exception("autoscout24 %s cy=%s falló; se continúa", model or "general", cy)
+                logger.exception("autoscout24 %s cy=%s falló; se continúa", model, cy)
 
         return listings

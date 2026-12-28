@@ -31,37 +31,19 @@ class Settings(BaseSettings):
     # periódico a .github/workflows/scrape-trigger.yml.
     scraper_scheduler: str = "celery"
 
-    # AutoScout24: modelos que se buscan en todos los países ("marca/modelo",
-    # como aparecen en la URL). Sin comparables del mismo modelo en cada país no
-    # hay modelo local; por eso se buscan modelos concretos y no anuncios al azar.
-    scraper_target_models: list[str] = [
-        "volkswagen/golf",
-        "bmw/320",
-        "audi/a4",
-        "mercedes-benz/c-220",
-        "volkswagen/passat",
-        "audi/a3",
-        "bmw/520",
-        "mercedes-benz/e-220",
-        "volkswagen/tiguan",
-        "audi/q5",
-        "bmw/x3",
-        "mercedes-benz/a-180",
-        "volvo/xc60",
-        "skoda/octavia",
-        "mini/cooper",
-        "porsche/macan",
-        "bmw/118",
-        "audi/a6",
-        "ford/focus",
-        "volkswagen/polo",
-    ]
+    # Ningún modelo está escrito aquí: los descubre el censo (`workers/market_census.py`).
+    # Se siguen tantos como caben en la base de datos gratuita, entre los que tienen en España
+    # anuncios suficientes para aprender su precio.
+    scraper_followed_models: int = 40
+    scraper_min_spain_ads: int = 400
+    # Consultas del censo por turno, a una cada 5 s: el primero tarda un par de días.
+    scraper_census_requests: int = 120
     # Por turno: 5 modelos x 8 países x 2 páginas, unos 9 minutos.
     scraper_models_per_run: int = 5
     scraper_pages: int = 2
     # España es donde se vende, así que su precio necesita muchos más anuncios.
-    # 5 modelos x (40 páginas + los años flojos) por turno: unos 35 minutos, y la lista
-    # entera en un día, antes de que un anuncio no visto caduque (7 días).
+    # 5 modelos x (40 páginas + los años flojos) por turno: unos 35 minutos, y todos
+    # en dos días, antes de que un anuncio no visto caduque (7 días).
     scraper_spain_models_per_run: int = 5
     scraper_spain_pages: int = 40
     # Un año de matriculación con menos coches que estos en España se busca aparte. Con más
@@ -69,30 +51,8 @@ class Settings(BaseSettings):
     scraper_spain_min_per_year: int = 30
     scraper_spain_max_years: int = 12
 
-    # coches.net: familias ("marca/familia", como en su dirección). Bloquea al pedir más
-    # de unas 5 páginas seguidas: se va despacio, y la lista entera tarda cinco días.
-    coches_net_target_models: list[str] = [
-        "volkswagen/golf",
-        "bmw/serie_3",
-        "audi/a4",
-        "mercedes-benz/clase_c",
-        "volkswagen/passat",
-        "audi/a3",
-        "bmw/serie_5",
-        "mercedes-benz/clase_e",
-        "volkswagen/tiguan",
-        "audi/q5",
-        "bmw/x3",
-        "mercedes-benz/clase_a",
-        "volvo/xc60",
-        "skoda/octavia",
-        "mini/mini",
-        "porsche/macan",
-        "bmw/serie_1",
-        "audi/a6",
-        "ford/focus",
-        "volkswagen/polo",
-    ]
+    # coches.net: bloquea al pedir más de unas 5 páginas seguidas, así que se va despacio: por
+    # turno, la página de una marca y tres de una de sus familias.
     coches_net_pages: int = 4
     # Fichas de coches.net por turno y segundos entre una y otra, por el mismo motivo.
     coches_net_details_per_run: int = 40

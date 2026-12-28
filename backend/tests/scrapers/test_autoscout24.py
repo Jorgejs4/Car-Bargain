@@ -166,7 +166,7 @@ def test_scraper_full_pipeline(fixture_state) -> None:
         return httpx.Response(200, text=html)
 
     scraper = AutoScout24Scraper(client=httpx.Client(transport=httpx.MockTransport(handler)))
-    listings = scraper.run(max_pages=1)
+    listings = scraper.run(["citroen/c4-cactus"], max_pages=1)
 
     assert len(listings) == 2
     first = next(l for l in listings if l.source_listing_id.startswith("17c65c53"))
@@ -181,12 +181,12 @@ def test_scraper_propagates_403() -> None:
 
     scraper = AutoScout24Scraper(client=httpx.Client(transport=httpx.MockTransport(handler)))
     with pytest.raises(RuntimeError, match="403"):
-        scraper.run()
+        scraper.run(["audi/a3"])
 
 
 def test_scraper_page_marker_in_build_url() -> None:
-    assert "page=2" in AutoScout24Scraper._build_url(2)
-    assert "cy=E" in AutoScout24Scraper._build_url(1, "E")
+    assert "page=2" in AutoScout24Scraper._build_url(2, "E", "audi/a3")
+    assert "cy=E" in AutoScout24Scraper._build_url(1, "E", "audi/a3")
 
 
 def test_hybrids_are_recognised_and_plug_ins_told_apart() -> None:
@@ -244,6 +244,43 @@ def test_plug_in_trade_names(version, fuel) -> None:
 
     assert refine_fuel("hybrid", version) == fuel
     assert refine_fuel("diesel", version) == "diesel"
+
+
+def test_brand_page_gives_the_catalogue_of_the_portal() -> None:
+    def links(*names: str) -> list[dict]:
+        return [{"url": f"https://www.autoscout24.es/lst/{name}", "anchorText": name} for name in names]
+
+    props = {
+        "numberOfResults": 2489,
+        "taxonomy": {
+            "topMakes": [{"label": "Volkswagen"}],
+            "makesSorted": [{"label": "Citroën"}, {"label": "Land Rover"}, {"label": "Volkswagen"}],
+        },
+        "interlinking": [
+            {"id": "topModels", "links": links("land-rover/defender", "land-rover/freelander")},
+            {"id": "bodyTypes", "links": links("land-rover/bt_cabrio")},
+        ],
+    }
+    asked: list[httpx.URL] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url)
+        if "fantasma" in request.url.path:
+            return httpx.Response(404)
+        return httpx.Response(200, text=_srp_html({"props": {"pageProps": props}}))
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    scraper = AutoScout24Scraper(client=client, country_delay=0)
+    page = scraper.brand_page("land-rover")
+
+    assert (page.total, page.brands) == (2489, ["volkswagen", "citroen", "land-rover"])
+    assert page.models == ["land-rover/defender", "land-rover/freelander"]
+    assert scraper.brand_page("fantasma") is None
+    assert scraper.count("land-rover/defender", abroad=True) == 2489
+    assert scraper.count("land-rover/fantasma", abroad=False) == 0
+    assert asked[2].params["cy"] == "D,F,I,NL,B,A,L"
+    # robots.txt prohíbe `/lst?`: siempre con la marca en la dirección.
+    assert all(url.path.startswith("/lst/") and len(url.path) > 5 for url in asked)
 
 
 def test_sparse_years_are_searched_apart(fixture_state, monkeypatch) -> None:

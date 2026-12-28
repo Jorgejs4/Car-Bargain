@@ -139,13 +139,26 @@ Nota: el SRP **no expone** año ni potencia de forma directa; se extraen de
 
 ### Cómo scrapearlo
 
-- URL: `https://www.autoscout24.es/lst?atype=C&cy=E&page=N`
-  (`cy=E` = España; `D` = Alemania; `.de` usa el mismo parser).
+- `robots.txt` prohíbe `/lst?…` (la búsqueda sin marca): no se usa. Siempre `/lst/{marca}` o
+  `/lst/{marca}/{modelo}`. `cy=E` es España y `cy=D`, Alemania; `cy=D,F,I` los suma.
   Los códigos de AutoScout24 no son ISO: `F` = Francia, `I` = Italia,
   `NL` = Países Bajos, `B` = Bélgica, `A` = Austria y `L` = Luxemburgo.
 - Por modelo y país: `https://www.autoscout24.es/lst/volkswagen/golf?atype=C&cy=D&page=1&sort=age&desc=1&damaged_listing=exclude`.
-  Es el modo que usa la tarea: recorre `SCRAPER_TARGET_MODELS`, 5 modelos por
-  turno en los 8 países y 2 páginas de cada uno, para tener comparables suficientes.
+  Es el modo que usa la tarea: 5 modelos por turno en los 8 países y 2 páginas de cada uno,
+  primero los que llevan más tiempo sin buscarse. La vuelta entera son dos días, dentro de los
+  7 en que caduca un anuncio no visto.
+- **Qué modelos se buscan** lo decide el programa; no hay ninguna lista
+  (`workers/market_census.py`, tarea `scrape.market_census`, al final de cada turno):
+  1. *Descubrir*: la página de una marca trae las 303 marcas del portal y los modelos de esa
+     marca, del más anunciado al que menos. Una marca o un modelo nuevos entran solos.
+  2. *Contar*: `numberOfResults` de cada modelo en España y en los otros siete países. En cada
+     marca se para tras tres modelos seguidos con menos de `SCRAPER_MIN_SPAIN_ADS` (400) en
+     España. 120 consultas por turno; cada dato vale 30 días y se guarda en Redis.
+  3. *Elegir* `SCRAPER_FOLLOWED_MODELS` (40, lo que cabe en el plan gratuito): entre los que
+     llegan a 400 en España, los de más oferta fuera por su porcentaje de oportunidades. Uno
+     sin datos parte de la media, y uno ya seguido solo sale por otro un 25 % mejor.
+  Hasta que el censo llega para todos, o si Redis falla, se completa con los modelos que más
+  coches tienen ya en la base.
 - En España se busca además a fondo (`scrape.autoscout24_spain`): 5 modelos por turno,
   primero los que llevan más tiempo sin buscarse y tienen menos coches, y
   40 páginas de cada uno, con 5 s entre páginas y un solo anuncio por coche. Los años con
@@ -156,7 +169,10 @@ Nota: el SRP **no expone** año ni potencia de forma directa; se extraen de
   Sirven para comparar coches, no para enseñarlos. `generation` (`modelGroup`) es solo el modelo.
 - Los coches a estrenar (`offerType: "N"`) no traen año: se toma el actual, con 0 km.
 - Límites del plan gratuito de Neon (1 GB, 5 GB de tráfico y 100 horas al mes): la ingesta no
-  descarga las direcciones de las fotos ya guardadas, y las fotos se analizan de 600 en 600
+  descarga las direcciones de las fotos ya guardadas ni los datos que no compara (unos 0,9 KB
+  menos de los 3,3 KB por anuncio). Cada coche ocupa la mitad desde que no se repiten datos ni
+  fotos entre snapshots y solo se guardan las fotos con avisos: 7,6 KB frente a 16,6, medido el
+  28 de diciembre de 2026 con 60 anuncios reales guardados de las dos maneras. Las fotos se analizan de 600 en 600
   anuncios por turno (`CV_LISTINGS_PER_RUN`) para que la base pueda dormirse.
 - `__NEXT_DATA__` se lee con un solo `httpx.get` con headers de navegador
   (verificado: 200, 20 anuncios). No hace falta Scrapfly.
@@ -187,12 +203,14 @@ por página, sin CO₂, transmisión ni descripción: eso se busca en la ficha.
 
 ### Cómo scrapearlo
 
-- Por modelo: `https://www.coches.net/{marca}/{familia}/segunda-mano/?pg=N`. La lista está en
-  `COCHES_NET_TARGET_MODELS`. Comprobadas en vivo: `audi/a3`, `a4`, `a6`, `q5`,
-  `bmw/serie_3` y `volkswagen/passat`; el resto está sin confirmar.
+- Por marca y familia: `https://www.coches.net/{marca}/segunda-mano/` y
+  `https://www.coches.net/{marca}/{familia}/segunda-mano/?pg=N`. No hay lista: en cada turno
+  toca una marca de los modelos seguidos (los elige el censo de AutoScout24), su página enlaza
+  las familias y se busca la que tenga modelos seguidos y lleve más tiempo sin buscarse. Solo
+  se guardan los coches de modelos seguidos.
 - `robots.txt` prohíbe pasar de la página 6: es el tope del código.
 - Bloquea tras unas 5 páginas a 5 s (responde 200 con una página de disculpa). No se
-  esquiva: 20 s entre páginas, 4 páginas de un modelo por turno, 40 fichas por turno a
+  esquiva: 20 s entre páginas, 4 páginas por turno (la marca y tres de la familia), 40 fichas por turno a
   una por minuto (sin bloqueos en el servidor el 27-12-2026), y al
   primer bloqueo se para y se guarda lo leído. Las fichas esperan entonces 5 horas.
 - El portal agrupa versiones en familias («Serie 3», «Clase C»). `commercial_model()` saca el

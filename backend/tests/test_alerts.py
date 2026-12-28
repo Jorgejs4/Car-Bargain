@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from app.models import (
     AlertPreference,
     FavoriteListing,
@@ -292,6 +293,15 @@ def test_a_car_is_notified_once_by_its_most_specific_reason(db_session) -> None:
     _reprice(db_session, listing, 10_000, 9_000)
     assert evaluate_alerts(db_session, USER).notified == 1
     assert db_session.query(Notification).one().body["kind"] == "price_drop"
+
+
+@pytest.mark.parametrize(("warnings", "notified"), [(["suspicious_price"], 0), (["unknown_co2"], 1)])
+def test_a_price_too_good_to_be_true_is_not_notified(db_session, warnings, notified) -> None:
+    """Ni aunque la cuenta no pida margen."""
+    db_session.add(AlertPreference(user_key=USER, max_purchase_price=20_000))
+    li = _make_listing(db_session, market_analysis={"warnings": warnings})
+    _make_snapshot(db_session, li.id)
+    assert evaluate_alerts(db_session, USER).notified == notified
 
 
 def test_silenced_search_does_not_notify(db_session) -> None:

@@ -60,6 +60,11 @@ celery_app.conf.beat_schedule = {
         "task": "scrape.autoscout24_spain",
         "schedule": crontab(hour=_HOURS, minute=20),
     },
+    # Al final del turno: si el portal se cansa, los anuncios ya están leídos.
+    "market-census": {
+        "task": "scrape.market_census",
+        "schedule": crontab(hour=_HOURS, minute=25),
+    },
     "scrape-coches-net": {
         "task": "scrape.coches_net",
         "schedule": crontab(hour=_HOURS, minute=5),
@@ -97,6 +102,7 @@ if settings.scraper_scheduler.lower() == "github":
     for _name in (
         "scrape-autoscout24",
         "scrape-autoscout24-spain",
+        "market-census",
         "scrape-coches-net",
     ):
         celery_app.conf.beat_schedule.pop(_name, None)

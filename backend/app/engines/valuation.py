@@ -56,7 +56,7 @@ from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v8"
+MODEL_VERSION = "market-v9"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -72,11 +72,10 @@ _SAVE_BLOCK = 500
 _HIGH_CONFIDENCE_COMPARABLES = 5
 # Para hablar de margen hace falta más. Con menos de 8 comparables, el margen
 # anunciado era casi el doble del real; y al elegir los coches con más margen se
-# eligen también los más sobrevalorados. Vender al precio que mejora a dos
-# tercios de la competencia lo corrige: medido en diciembre de 2026 con 386
-# Audi A3 españoles, el margen calculado así coincide con el real.
+# eligen también los más sobrevalorados. Por eso se vende al precio que mejora
+# a cuatro quintos de la competencia.
 MIN_SALE_COMPARABLES = 8
-_SALE_QUANTILE = 1 / 3
+_SALE_QUANTILE = 1 / 5
 # Y que se pueda uno fiar de ellos: varios muy parecidos (año y potencia) y precios que
 # no discrepen. La mitad central, ya ajustada, no puede ocupar más de un 25 % del valor.
 _MIN_CLOSE_FOR_SALE = 4
@@ -86,8 +85,9 @@ _MAX_SALE_SPREAD = 0.25
 _MAX_SD = 0.17
 _HIGH_CONFIDENCE_SD = 0.09
 _MAX_SALE_SD = 0.11
-# Un tercio de los anuncios pide menos que el valor menos estas desviaciones.
-_SALE_SDS = 0.45
+# La venta descuenta un error esperado entero: 4 de cada 5 anuncios piden más. Con menos
+# descuento, demasiadas oportunidades perdían dinero (medido en docs/MODELOS_DE_MERCADO.md).
+_SALE_SDS = 1.0
 
 # Ajustados sobre la mitad de 3.546 anuncios reales (agosto de 2026) y
 # comprobados sobre la otra mitad.
@@ -103,9 +103,9 @@ _MIN_PHOTO_REFERENCES = 8
 
 # Por debajo de esto suele ser un precio de relleno ("500 €", "a consultar").
 _MIN_REAL_PRICE = 800.0
-# Un precio muy inferior al de mercado suele esconder un dato falso o un
-# problema no contado: se muestra para revisar, no como oportunidad.
-_SUSPICIOUS_RATIO = 0.45
+# Un precio muy inferior al de mercado suele esconder un golpe, kilómetros falsos o una
+# estafa: se muestra para revisar, no como oportunidad. Medido en docs/MODELOS_DE_MERCADO.md.
+_SUSPICIOUS_RATIO = 0.65
 # Y uno muchas veces mayor que el del modelo es de relleno ("999.999 €"): no es comparable.
 _MAX_PRICE_RATIO = 10
 # Con menos km un coche cuenta como nuevo a efectos de IVA intracomunitario y

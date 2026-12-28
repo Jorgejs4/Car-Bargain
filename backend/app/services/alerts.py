@@ -231,6 +231,10 @@ def _notify_deals(session: Session, pref: AlertPreference, notifier: _Notifier) 
         yield Listing.duplicate_of_id.is_(None)
         yield Listing.needs_review.is_(False)
         yield Listing.text_signals.contains({"deal_eligible": True})
+        yield or_(
+            Listing.market_analysis.is_(None),
+            ~Listing.market_analysis.contains({"warnings": ["suspicious_price"]}),
+        )
         if all(getattr(pref, name) in (None, []) for name in _FILTERS):
             yield Listing.net_margin >= settings.min_net_margin
 
