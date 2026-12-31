@@ -78,6 +78,9 @@ class Settings(BaseSettings):
     # Días sin volver a ver un anuncio para dejar de ofrecerlo (pasa a STALE, nunca
     # a REMOVED: las búsquedas por modelo no recorren todo el portal).
     status_unseen_stale_days: int = 7
+    # MB ocupados a partir de los que se borran los anuncios que hace más que no se ven. Neon
+    # gratis admite 1.024 en disco, y el disco llega a ser vez y media lo ocupado.
+    database_max_mb: int = 600
     # JSON: {"mobile_de": {"stale_after_hours": 6, "removed_after_hours": 48}, ...}
     # Sobrescribe los valores globales por fuente (umbrales configurables por fuente).
     status_thresholds_json: str | None = None

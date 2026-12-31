@@ -248,7 +248,8 @@ def test_update_listing_status_task() -> None:
         listing.last_seen_at = datetime.now(timezone.utc) - timedelta(days=30)
         db.commit()
 
-    assert tasks.update_listing_status() == {"stale": 1}
+    result = tasks.update_listing_status()
+    assert (result["stale"], result["deleted"]) == (1, 0)
     with Session(engine) as db:
         assert db.get(Listing, listing_id).status == ListingStatus.STALE
 

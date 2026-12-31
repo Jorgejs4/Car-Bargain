@@ -40,7 +40,7 @@
 ## Invariantes del dominio (no violar)
 
 - `REMOVED != SOLD`; no inferir venta de una desaparición.
-- Nunca sobrescribir `listing_snapshots`; solo añadir filas.
+- Nunca sobrescribir `listing_snapshots`; solo añadir filas. Única excepción: `app/services/storage.py` borra anuncios enteros cuando la base se acerca al límite de Neon.
 - Identidad de anuncio: clave única `(source, source_listing_id)`.
 - No mezclar datos live con históricos; el dashboard solo muestra `status = 'ACTIVE'`.
 - Split train/validation/test temporal (pasado → reciente), nunca aleatorio si hay riesgo de data leakage.
