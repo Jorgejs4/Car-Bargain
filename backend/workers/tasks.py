@@ -51,6 +51,7 @@ from app.services.photo_analysis import (
 )
 from app.services.photo_value import PHOTO_VALUE_VERSION, photo_value
 from app.services.raw_store import save_raw
+from app.services.reanalysis import reanalyze_stored_text
 from app.services.status import mark_unseen_as_stale
 from app.services.storage import free_space
 from app.services.vision import (
@@ -1023,7 +1024,9 @@ def score_bargains() -> dict:
     """Valora todos los anuncios: modelos por país, europeo e importación."""
     db = SessionLocal()
     try:
-        result = score_all(db)
+        reanalyzed = reanalyze_stored_text(db)
+        db.commit()
+        result = score_all(db) | {"reanalyzed": reanalyzed}
         db.commit()
         return result
     except Exception:

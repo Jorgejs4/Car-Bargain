@@ -56,7 +56,7 @@ from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v9"
+MODEL_VERSION = "market-v10"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -568,6 +568,8 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
         analysis["warnings"].append("auction")
     if row.km is not None and row.km <= _NEW_VEHICLE_MAX_KM:
         analysis["warnings"].append("new_vehicle_vat")
+    if row.km is not None and row.km <= _MIN_USED_KM:
+        analysis["warnings"].append("unregistered")
     if row.country != "ES" and row.co2_g_km is None and row.fuel != "electric":
         analysis["warnings"].append("unknown_co2")
     if rules_outdated():
@@ -723,6 +725,8 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
     """Columnas de `listings` derivadas del análisis (las usan filtros y orden)."""
     own = analysis["own_value"]
     trusted = not {"suspicious_price", "auction"} & set(analysis["warnings"])
+    # A estrenar: al revenderlo ya es usado, y su precio depende de extras que no se ven.
+    new = "unregistered" in analysis["warnings"]
     sale = analysis["markets"].get("ES", {}).get("sale_value")
     if sale is not None:
         sale = round(max(sale - row.repair.cost, 0.0), 2)
@@ -735,7 +739,7 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
     margin = net_margin = score = None
     # El IVA de un coche casi nuevo solo se paga al importarlo.
     vat_risk = row.country != "ES" and "new_vehicle_vat" in analysis["warnings"]
-    if sale and row.clean and trusted and not vat_risk:
+    if sale and row.clean and trusted and not vat_risk and not new:
         margin = round(sale - (row.price if total_cost is None else total_cost), 2)
         score = round(margin / sale, 6)
         resale = estimate_resale(sale_price=sale, purchase_price=row.price)

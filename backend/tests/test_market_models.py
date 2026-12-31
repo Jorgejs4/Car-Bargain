@@ -22,6 +22,7 @@ from app.engines.valuation import (
     score_all,
 )
 from app.models import Listing
+from app.services.reanalysis import reanalyze_stored_text
 
 from tests import helpers
 
@@ -607,3 +608,23 @@ def test_sale_price_needs_close_comparables_that_agree() -> None:
     # La mitad pide el doble que la otra: mezcla coches distintos.
     apart = MarketModels([car, *_market("ES", 12_000, 10, 4), *_market("ES", 24_000, 20, 4)])
     assert apart.local(car)["ES"].sale_value is None
+
+
+def test_unregistered_car_is_not_an_opportunity() -> None:
+    cars = _market("ES", 40_000, start=10, n=12)
+    for km, expected in ((10, False), (20_000, True)):
+        car = _row(1, "ES", 30_000, km=km)
+        analysis = analyze(car, MarketModels([car, *cars]))
+        assert ("unregistered" in analysis["warnings"]) is not expected
+        assert (_listing_values(car, analysis)["net_margin"] is not None) is expected
+
+
+def test_stored_text_is_reanalyzed_without_refetching(db_session) -> None:
+    listing = helpers.make_listing(db_session, vehicle=helpers.make_vehicle(db_session))
+    listing.text_signals = {"analyzer_version": "old", "detail_fetched": True}
+    helpers.make_snapshot(db_session, listing, description="Unfallfahrzeug, Seitenwand beschädigt.")
+    db_session.commit()
+    assert reanalyze_stored_text(db_session) == 1
+    db_session.refresh(listing)
+    assert listing.text_signals["has_accident"] and listing.text_signals["detail_fetched"]
+    assert reanalyze_stored_text(db_session) == 0

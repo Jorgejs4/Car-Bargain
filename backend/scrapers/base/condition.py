@@ -10,7 +10,7 @@ import re
 from collections.abc import Sequence
 
 # Se guarda en cada análisis; subirla hace que los anuncios se reanalicen.
-ANALYZER_VERSION = "lexicon-v4"
+ANALYZER_VERSION = "lexicon-v5"
 
 SIGNAL_KEYS = (
     "accident_free",
@@ -49,7 +49,7 @@ COSMETIC_KEYS = ("has_cosmetic_damage", "has_rust", "has_repaint")
 _LEXICON: dict[str, dict[str, list[str]]] = {
     "de": {
         "accident_free": [r"\bunfallfrei(?:heitsbescheinigung)?\b", r"\bunfallfreier\b", r"\bohne unfall\b"],
-        "has_accident": [r"\bunfallwagen\b", r"\bunfallschaden\b", r"\bunfall beschädigt\b", r"\bmit unfall\b"],
+        "has_accident": [r"\bunfallwagen\b", r"\bunfallschaden\b", r"\bunfall beschädigt\b", r"\bmit unfall\b", r"\bunfallfahrzeug\b", r"\bunfallauto\b", r"\b(?:unfall|vor)schaden\b[^.!?\n]{0,30}\b(?:repariert|instandgesetzt|behoben)\b", r"\breparierte[rn]? (?:unfall|vor)schaden\b"],
         "has_cosmetic_damage": [r"\bkratzer\b", r"\bbeule(?:n)?\b", r"\bdelle(?:n)?\b", r"\bsteinschlag\b"],
         "has_rust": [r"\brost\b", r"\bkorrosion\b", r"\bverrostet\b"],
         "has_repaint": [r"\bnachlackiert\b", r"\bteillackiert\b", r"\bneu lackiert\b", r"\bneulackierung\b", r"\bneulackiert\b"],
@@ -63,7 +63,7 @@ _LEXICON: dict[str, dict[str, list[str]]] = {
     },
     "es": {
         "accident_free": [r"\bsin accidentes?\b", r"\bsin golpes\b", r"\bnunca accidentado\b", r"\bsin siniestros?\b"],
-        "has_accident": [r"\baccidentad[oa]\b", r"\bchocad[oa]\b", r"\bdado de baja\b", r"\bsiniestrad[oa]\b", r"\bcon accidentes?\b"],
+        "has_accident": [r"\baccidentad[oa]\b", r"\bchocad[oa]\b", r"\bdado de baja\b", r"\bsiniestrad[oa]\b", r"\bcon accidentes?\b", r"\b(?:sufri[oó]|ha sufrido|tuvo|ha tenido)\b[^.!?\n]{0,20}\b(?:accidente|siniestro)s?\b", r"\b(?:accidente|siniestro)\b[^.!?\n]{0,30}\breparad[oa]\b"],
         "has_cosmetic_damage": [r"\broces?\b", r"\babolladuras?\b", r"\brayad[oa]s?\b", r"\bgolpes?\b", r"\bmarcas de uso\b", r"\bdaños? de chapa\b"],
         "has_rust": [r"\bóxido\b", r"\bherrumbre\b", r"\boxidad[oa]\b"],
         "has_repaint": [r"\brepintad[oa]\b", r"\brepinturas?\b"],
@@ -119,7 +119,7 @@ _LEXICON: dict[str, dict[str, list[str]]] = {
     },
     "en": {
         "accident_free": [r"\baccident[- ]free\b", r"\bnever crashed\b"],
-        "has_accident": [r"\baccident damaged\b", r"\bcrashed\b", r"\baccident car\b", r"\bwrite[- ]off\b"],
+        "has_accident": [r"\baccident damaged\b", r"\bcrashed\b", r"\baccident car\b", r"\bwrite[- ]off\b", r"\b(?:had|been in) an accident\b", r"\bsalvage title\b", r"\b(?:minor|previous|accident|collision) damage\b[^.!?\n]{0,30}\brepaired\b"],
         "has_cosmetic_damage": [r"\bscratches?\b", r"\bdents?\b", r"\bbody damage\b", r"\bcosmetic damage\b"],
         "has_rust": [r"\brust\b", r"\bcorrosion\b"],
         "has_repaint": [r"\brepainted\b", r"\bresprayed\b", r"\brepaint\b"],
@@ -134,6 +134,10 @@ _LEXICON: dict[str, dict[str, list[str]]] = {
 }
 
 _SUPPORTED_LANGS: set[str] = set(_LEXICON)
+
+# Un accidente se busca en todos los idiomas: hay anuncios escritos en otro que el
+# de su país (un coche de España descrito en inglés).
+_ANY_LANGUAGE = ("accident_free", "has_accident")
 
 _LANG_BY_COUNTRY = {
     "DE": "de",
@@ -187,7 +191,7 @@ def _confidence_for(n_matches: int, total: int) -> float:
 
 
 _NEGATION_RE = re.compile(
-    r"\b(?:sin|no|ni|nunca|ning[uú]n[ao]?|libre de|"
+    r"\b(?:sin|no|ni|nunca|ning[uú]n[ao]?|libre de|ausencia de|"
     r"ohne|kein(?:e[nmrs]?)?|nicht|nie|"
     r"sans|pas de|aucune?|jamais|"
     r"senza|nessun[ao]?|mai|"
@@ -289,9 +293,9 @@ def extract_condition_signals(
 
     found: list[str] = []
     signals: dict[str, bool] = {}
-    for code in langs:
+    for code in dict.fromkeys((*langs, *_LEXICON)):
         for signal, patterns in _COMPILED[code].items():
-            if signal in signals:
+            if signal in signals or (code not in langs and signal not in _ANY_LANGUAGE):
                 continue
             keyword = _find_signal(text, signal, patterns)
             if keyword:
