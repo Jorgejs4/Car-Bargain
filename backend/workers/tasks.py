@@ -1,7 +1,7 @@
 """Tasks Celery del pipeline de scraping y análisis (Fases 2-3).
 
-- `scrape.mobile_de`: scraper -> raw HTML -> ingesta -> enqueue de imágenes.
-- `download_listing_images`: imágenes del último snapshot a `raw/<source>/images/<listing_id>/`.
+- `scrape.*`: scraper -> raw HTML -> ingesta. No encolan nada por anuncio: cada mensaje gasta
+  comandos de Upstash, y las tareas `*_pending` ya recogen lo nuevo y lo que ha cambiado.
 - `analyze_listing_images`: daño visual por foto (CLIP zero-shot) -> `photo_analyses` +
   agregación en `listing.photo_signals` + `needs_review`/`risk_score`.
 - `analyze_pending_listings`: encola los anuncios sin la nota de fotos actual, histórico incluido.
@@ -73,7 +73,7 @@ from scrapers.base.models import NormalizedListing
 from scrapers.base.slug import slug
 from scrapers.coches_net.scraper import CochesNetScraper
 from scrapers.mobile_de.scraper import MobileDeScraper
-from sqlalchemy import and_, case, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from workers import market_census
@@ -149,12 +149,6 @@ def _finish_task(task=None, **_) -> None:
         note_activity(task.name)
 
 
-def _enqueue_analyze(listing_id: int) -> None:
-    """Encola el análisis CV del listing si está habilitado."""
-    if settings.cv_enabled:
-        analyze_listing_images.delay(listing_id)
-
-
 @celery_app.task(
     name="scrape.mobile_de",
     autoretry_for=(httpx.HTTPError,),
@@ -164,7 +158,6 @@ def _enqueue_analyze(listing_id: int) -> None:
 def scrape_mobile_de(
     max_pages: int = 1,
     save_raw_response: bool = True,
-    enqueue_image_downloads: bool = True,
 ) -> dict:
     """Scrapea mobile.de e ingesta los anuncios. Devuelve un resumen serializable."""
     return _run_scrape(
@@ -172,7 +165,6 @@ def scrape_mobile_de(
         MobileDeScraper(),
         max_pages=max_pages,
         save_raw_response=save_raw_response,
-        enqueue_image_downloads=enqueue_image_downloads,
     )
 
 
@@ -236,7 +228,6 @@ def results_by_model(db: Session) -> dict[tuple, tuple[int, int]]:
 def scrape_autoscout24(
     max_pages: int = 1,
     save_raw_response: bool = True,
-    enqueue_image_downloads: bool = True,
 ) -> dict:
     """Busca en toda la UE los modelos que tocan en este turno e ingesta los anuncios."""
     with SessionLocal() as db:
@@ -247,7 +238,6 @@ def scrape_autoscout24(
         AutoScout24Scraper(),
         max_pages=max_pages,
         save_raw_response=save_raw_response,
-        enqueue_image_downloads=enqueue_image_downloads,
         scraper_kwargs={"country_codes": ["EU"], "models": models},
     )
     if not summary.get("skipped"):
@@ -283,8 +273,6 @@ def scrape_autoscout24_spain() -> dict:
     """Busca a fondo en España: sin muchos comparables no se sabe por cuánto vender.
 
     Lo más nuevo de cada modelo y, aparte, los años con pocos coches.
-
-    No encola las fichas: `text.enrich_pending` las va leyendo con su cupo.
     """
     with SessionLocal() as db:
         cars = cars_by_year(db)
@@ -301,7 +289,6 @@ def scrape_autoscout24_spain() -> dict:
         AutoScout24Scraper(),
         max_pages=settings.scraper_spain_pages,
         save_raw_response=False,
-        enqueue_image_downloads=False,
         unique_cars=True,
         scraper_kwargs={"country_codes": ["E"], "models": models, "years": years},
     )
@@ -418,12 +405,10 @@ def _unique_cars(listings: list[NormalizedListing]) -> list[NormalizedListing]:
 def scrape_coches_net(
     max_pages: int = settings.coches_net_pages,
     save_raw_response: bool = True,
-    enqueue_image_downloads: bool = False,
 ) -> dict:
     """Busca en coches.net la marca que toca y, dentro, una familia con modelos seguidos.
 
     Solo se guardan los coches de modelos seguidos: los demás no tendrían con qué compararse.
-    No encola las fichas: `text.enrich_pending` lee unas pocas con su propio cupo.
     """
     with SessionLocal() as db:
         followed = {_target_key(model) for model in followed_models(db)}
@@ -447,7 +432,6 @@ def scrape_coches_net(
         CochesNetScraper(),
         max_pages=max_pages,
         save_raw_response=save_raw_response,
-        enqueue_image_downloads=enqueue_image_downloads,
         unique_cars=True,
         keep=lambda ad: _model_key(ad.brand, ad.model) in followed,
         scraper_kwargs={"brand": _coches_net_brand(brand), "choose_family": choose_family},
@@ -468,12 +452,11 @@ def _run_scrape(
     *,
     max_pages: int,
     save_raw_response: bool,
-    enqueue_image_downloads: bool,
     unique_cars: bool = False,
     keep: Callable[[NormalizedListing], bool] | None = None,
     scraper_kwargs: dict | None = None,
 ) -> dict:
-    """Ejecuta un scraper genérico: lock → fetch → ingesta → imágenes → resumen."""
+    """Ejecuta un scraper genérico: lock → fetch → ingesta → resumen."""
     started = time.monotonic()
     if not _acquire_lock(source):
         logger.info("%s: ya hay una ejecución en curso; se omite", source)
@@ -499,13 +482,6 @@ def _run_scrape(
             raise
         finally:
             db.close()
-
-        if enqueue_image_downloads:
-            for listing_id in result.changed_listing_ids:
-                # Las fotos solo sirven para el análisis CV; sin él llenarían el disco.
-                if settings.cv_enabled:
-                    download_listing_images.delay(listing_id)
-                enrich_listing_text.delay(listing_id)
 
         duration_ms = int((time.monotonic() - started) * 1000)
         summary = {
@@ -541,6 +517,7 @@ _blocked_until: dict[str, float] = {}
 _BLOCK_PAUSE_SECONDS = 5 * 3600
 _PENDING_EXPIRES = 5 * 3600 + 1800  # antes del turno siguiente, para no repetir
 _DETAIL_BATCH = 50
+_PHOTO_BATCH = 20  # unos 8 minutos: es lo que puede esperar una tarea más urgente
 
 
 # Las tareas de un solo anuncio son miles al día y nadie lee su resultado: guardarlo
@@ -796,60 +773,37 @@ def _photo_sample(urls: list[str]) -> list[str]:
     return [urls[i * len(urls) // limit] for i in range(limit)]
 
 
-# En Redis, 9 es la última prioridad: las fotos son lentas (hasta 16 por coche) y
-# no deben retrasar los scrapers, la lectura de fichas ni el cálculo de precios.
-@celery_app.task(name="images.download", priority=9, ignore_result=True)
-def download_listing_images(listing_id: int) -> dict:
-    """Descarga las imágenes del último snapshot a `raw/<source>/images/<listing_id>/`.
-
-    Al terminar encola el análisis CV (`images.analyze`). Sin reintentos: los errores
-    (403/404/5xx) se registran en el manifest y no bloquean al resto.
-    """
-    db = SessionLocal()
-    try:
-        found = _photo_urls(db, listing_id)
-    finally:
-        db.close()
-    if found is None:
-        return {"listing_id": listing_id, "status": "not_found", "downloaded": 0, "failed": 0}
-    source, source_listing_id, urls = found
-
-    if not urls:
-        return {"listing_id": listing_id, "status": "no_images", "downloaded": 0, "failed": 0}
-
-    result = ensure_local_images(source, source_listing_id, _photo_sample(urls))
-    logger.info(
-        "images.download: listing %s (%s) -> %s descargadas, %s fallidas",
-        listing_id,
-        source_listing_id,
-        result["downloaded"],
-        result["failed"],
-    )
-    _enqueue_analyze(listing_id)
-    return {
-        "listing_id": listing_id,
-        "source": source,
-        "status": "done",
-        "downloaded": result["downloaded"],
-        "failed": result["failed"],
-    }
-
-
 def _mark_without_photos(listing_id: int) -> None:
     """Deja constancia para no volver a pedir fotos que ya no existen."""
     db = SessionLocal()
     try:
         listing = db.get(Listing, listing_id)
         if listing is not None:
-            listing.photo_signals = without_photos(listing.photo_signals) | {
-                "value_version": PHOTO_VALUE_VERSION
-            }
+            signals = without_photos(listing.photo_signals) | {"value_version": PHOTO_VALUE_VERSION}
+            signals.pop("photos_outdated", None)
+            listing.photo_signals = signals
             db.commit()
     finally:
         db.close()
 
 
+# En Redis, 9 es la última prioridad: las fotos son lentas (hasta 16 por coche) y
+# no deben retrasar los scrapers, la lectura de fichas ni el cálculo de precios.
 @celery_app.task(name="images.analyze", priority=9, ignore_result=True)
+def analyze_images_batch(listing_ids: list[int]) -> dict:
+    """Analiza varios anuncios en una sola tarea: cada mensaje gasta comandos de Upstash."""
+    failed = 0
+    for listing_id in listing_ids:
+        try:
+            analyze_listing_images(listing_id)
+        except Exception:
+            # Sigue pendiente; un anuncio raro no deja sin mirar a los demás.
+            failed += 1
+            logger.warning("No se pudieron analizar las fotos de %s", listing_id, exc_info=True)
+        return_free_memory()
+    return {"listings": len(listing_ids), "failed": failed}
+
+
 def analyze_listing_images(listing_id: int) -> dict:
     """Analiza las fotos del último snapshot (CLIP zero-shot) y actualiza el listing."""
     if not settings.cv_enabled:
@@ -977,8 +931,8 @@ def analyze_listing_images(listing_id: int) -> dict:
 def analyze_pending_listings(limit: int = settings.cv_listings_per_run) -> dict:
     """Encola los anuncios sin la nota de fotos actual: activos primero, luego el histórico.
 
-    Después de los activos sin nota van los que miró un detector de daños anterior: conservan
-    la nota, que cuenta para el precio, hasta que les toque.
+    Después de los activos sin nota van los que han cambiado de fotos y los que miró un
+    detector de daños anterior: conservan la nota, que cuenta para el precio, hasta que les toque.
 
     En 0,2 vCPU salen unos 460 coches por hora; lo que no dé tiempo a mirar caduca
     y se vuelve a encolar en el turno siguiente.
@@ -995,11 +949,15 @@ def analyze_pending_listings(limit: int = settings.cv_listings_per_run) -> dict:
     unvalued = (
         func.coalesce(Listing.photo_signals["value_version"].astext, "") != PHOTO_VALUE_VERSION
     )
+    outdated = or_(
+        Listing.photo_signals["model_version"].astext != MODEL_VERSION,
+        Listing.photo_signals["photos_outdated"].astext == "true",
+    )
     try:
         candidates = db.scalars(
             select(Listing.id)
             .where(
-                or_(unvalued, active & (Listing.photo_signals["model_version"].astext != MODEL_VERSION)),
+                or_(unvalued, active & outdated),
                 Listing.duplicate_of_id.is_(None),
             )
             .order_by(
@@ -1013,8 +971,10 @@ def analyze_pending_listings(limit: int = settings.cv_listings_per_run) -> dict:
     finally:
         db.close()
 
-    for listing_id in candidates:
-        analyze_listing_images.apply_async((listing_id,), expires=_PENDING_EXPIRES)
+    for i in range(0, len(candidates), _PHOTO_BATCH):
+        analyze_images_batch.apply_async(
+            (candidates[i : i + _PHOTO_BATCH],), expires=_PENDING_EXPIRES
+        )
     logger.info("images.analyze_pending: %s listings encolados", len(candidates))
     return {"status": "enqueued", "enqueued": len(candidates)}
 
@@ -1035,22 +995,26 @@ def update_listing_status() -> dict:
 
 
 @celery_app.task(name="text.reanalyze_source")
-def reanalyze_source_text(source: str = "coches_net", limit: int = 10000) -> dict:
-    """Reencola el enriquecimiento de todos los anuncios live de una fuente."""
-    db = SessionLocal()
-    try:
-        ids = db.scalars(
-            select(Listing.id).where(
+def reanalyze_source_text(source: str = "coches_net") -> dict:
+    """Marca para releer las fichas de una fuente: `text.enrich_pending` las lee con su cupo."""
+    with SessionLocal() as db:
+        marked = db.execute(
+            update(Listing)
+            .where(
                 Listing.source == source,
-                Listing.status.in_([ListingStatus.ACTIVE, ListingStatus.STALE]),
+                Listing.status == ListingStatus.ACTIVE,
                 Listing.is_historical.is_(False),
-            ).limit(limit)
-        ).all()
-    finally:
-        db.close()
-    for listing_id in ids:
-        enrich_listing_text.delay(listing_id)
-    return {"source": source, "enqueued": len(ids)}
+                Listing.text_signals.is_not(None),
+            )
+            .values(
+                text_signals=Listing.text_signals.concat(
+                    func.jsonb_build_object("detail_outdated", True)
+                )
+            )
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        db.commit()
+    return {"source": source, "marked": marked}
 
 
 @celery_app.task(name="score.bargains")

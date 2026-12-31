@@ -15,7 +15,6 @@ router = APIRouter(prefix="/internal", tags=["internal"])
 class ScraperTrigger(BaseModel):
     max_pages: int = Field(1, ge=1, le=50)
     save_raw_response: bool = True
-    enqueue_image_downloads: bool = True
 
 
 MAINTENANCE_TASKS = {

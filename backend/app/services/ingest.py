@@ -75,9 +75,6 @@ class IngestResult:
     skipped: int = 0
     # Ids de los listings creados o actualizados en esta ejecución (para tareas posteriores).
     affected_listing_ids: list[int] = field(default_factory=list)
-    # Ids de listings nuevos o con cambios reales (precio/km/título/imágenes/estado).
-    # Los ya vistos e idénticos no entran aquí: se saltan descarga de imágenes y CV.
-    changed_listing_ids: list[int] = field(default_factory=list)
 
 
 @dataclass
@@ -467,6 +464,8 @@ def _ingest_batch(
                 )
             if _detail_outdated(listing, prev_snapshot, nl, prev_status):
                 listing.text_signals = {**listing.text_signals, "detail_outdated": True}
+            if listing.photo_signals and _image_urls_changed(prev_snapshot, nl):
+                listing.photo_signals = {**listing.photo_signals, "photos_outdated": True}
         if _snapshot_needed(prev_snapshot, nl):
             _append_snapshot(session, listing, nl, known)
             totals.snapshots_appended += 1
@@ -483,13 +482,6 @@ def _ingest_batch(
         else:
             totals.listings_updated += 1
         totals.affected_listing_ids.append(listing.id)
-        if not nl.is_historical and (
-            created
-            or prev_status in (ListingStatus.REMOVED, ListingStatus.STALE)
-            or events > 0
-            or _image_urls_changed(prev_snapshot, nl)
-        ):
-            totals.changed_listing_ids.append(listing.id)
     session.flush()
     return totals
 

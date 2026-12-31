@@ -32,7 +32,8 @@ celery_app.conf.update(
     enable_utc=True,
     # Upstash gratis: 500.000 comandos al mes. Celery pregunta a la cola cada
     # segundo (2,6 millones al mes); la espera larga recibe la tarea igual de rápido.
-    broker_transport_options={"polling_interval": 60},
+    # La segunda opción revisa cada 10 minutos, y no cada 100 segundos, si hay tareas a medias.
+    broker_transport_options={"polling_interval": 60, "unacked_restore_interval": 60},
 )
 
 # Red de seguridad: si una tarea lleva el proceso más allá de esto, Celery lo

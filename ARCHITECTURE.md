@@ -644,11 +644,10 @@ Campos clave de un anuncio: `id`, `make`, `model`, `title`, `price.grossAmount`,
   - `scrape.mobile_de` — scraper → raw → ingesta, con lock Redis
     (`scraper:mobile_de:running`, TTL configurable) que omite ejecuciones solapadas,
     retry (backoff) solo para errores transitorios de red (el 403 no se reintenta),
-    encola la descarga de imágenes y publica un resumen de ejecución en Redis
+    y publica un resumen de ejecución en Redis
     (`scraper:mobile_de:last_run`, observabilidad mínima).
-  - `images.download` — descarga `image_urls` del último snapshot a
-    `raw/<source>/images/<listing_id>/` + `manifest.json` (URL origen → ruta local);
-    sin reintentos (403/404 son permanentes), un fallo no bloquea al resto.
+    Ninguna búsqueda encola tareas por anuncio (cada mensaje gasta unos 11 comandos de Redis):
+    `text.enrich_pending` e `images.analyze_pending` recogen después lo nuevo y lo cambiado.
   - `status.update_listings` — job de seguimiento de estado por ausencia.
 - `app/services/status.py` — `update_listing_statuses(session, source, now)`:
   marca `STALE` (>= umbral de stale) y `REMOVED` (>= umbral de removed) según
@@ -670,7 +669,7 @@ Campos clave de un anuncio: `id`, `make`, `model`, `title`, `price.grossAmount`,
   no están instalados (`backend/requirements-cv.txt`), la tarea degrada con
   `cv_unavailable` sin romper el pipeline.
 - `app/services/listing_images.py` — `ensure_local_images(source, listing_id, urls)`:
-  reutilizable por descarga y análisis; idempotente vía `manifest.json`.
+  baja las fotos del análisis; idempotente vía `manifest.json`.
 - `photo_analyses` (tabla nueva): solo las fotos con algún aviso, con `label`, `probability`,
   `model_version`, `analyzed_at`; único por `(listing_id, image_url)`.
 - `app/services/photo_analysis.py` — agregación por anuncio → `listings.photo_signals`
@@ -679,8 +678,8 @@ Campos clave de un anuncio: `id`, `make`, `model`, `title`, `price.grossAmount`,
   texto/foto (ej. "unfallfrei" + foto dañada) sube el riesgo (tolerancia configurable)
   y marca revisión manual. Umbrales: `EXTERIOR_DAMAGE_PROB_MIN` (0.5), `INTERIOR_DAMAGE_PROB_MIN` (0.65), `CONTRADICTION_TOLERANCE` (0.3).
 - Tasks Celery: `images.analyze` (análisis + actualización del listing) y
-  `images.analyze_pending` (encola todo anuncio sin la nota de fotos actual, histórico incluido). Beat
-  lo ejecuta cada 15 min. `images.download` encola el análisis al terminar.
+  `images.analyze_pending` (encola en lotes los anuncios sin la nota de fotos actual o con
+  `photos_outdated`, que la ingesta marca cuando cambian las fotos). Beat lo ejecuta en cada turno.
 - **CV nunca es el modelo principal de valoración**: solo alimenta riesgo/`needs_review`
   y, más adelante, el descuento por estado del modelo de precio (invariante del dominio).
 
