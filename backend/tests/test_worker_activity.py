@@ -65,7 +65,7 @@ def test_failed_search_is_published(fake, monkeypatch) -> None:
     monkeypatch.setattr(tasks, "_release_lock", lambda _source: None)
     with pytest.raises(RuntimeError):
         tasks._run_scrape(
-            "coches_net", Blocked(), max_pages=1, save_raw_response=False, enqueue_image_downloads=False
+            "coches_net", Blocked(), max_pages=1, save_raw_response=False
         )
     run = client.get("/internal/worker-status").json()["sources"]["coches_net"]
     assert run["error"] == "RuntimeError"

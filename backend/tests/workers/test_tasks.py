@@ -34,7 +34,7 @@ def test_scrape_mobile_de_task_ingests(monkeypatch) -> None:
     monkeypatch.setattr(tasks, "MobileDeScraper", lambda **kwargs: scraper)
     monkeypatch.setattr(tasks, "save_raw", lambda *a, **k: None)
 
-    result = tasks.scrape_mobile_de(max_pages=1, enqueue_image_downloads=False)
+    result = tasks.scrape_mobile_de(max_pages=1)
 
     assert result["source"] == "mobile_de"
     assert result["listings"] == 24
@@ -72,7 +72,7 @@ def test_task_saves_raw_local(monkeypatch, tmp_path) -> None:
 
     monkeypatch.setattr(tasks, "save_raw", fake_save_raw)
 
-    tasks.scrape_mobile_de(max_pages=1, enqueue_image_downloads=False)
+    tasks.scrape_mobile_de(max_pages=1)
 
     assert len(saved) == 1
     assert saved[0] and "srp_page_1.html" in saved[0]
@@ -93,8 +93,8 @@ def test_ingest_runs_twice_is_idempotent_for_listing_count(monkeypatch) -> None:
     monkeypatch.setattr(tasks, "MobileDeScraper", lambda **kwargs: scraper)
     monkeypatch.setattr(tasks, "save_raw", lambda *a, **k: None)
 
-    tasks.scrape_mobile_de(max_pages=1, enqueue_image_downloads=False)
-    second = tasks.scrape_mobile_de(max_pages=1, enqueue_image_downloads=False)
+    tasks.scrape_mobile_de(max_pages=1)
+    second = tasks.scrape_mobile_de(max_pages=1)
 
     assert second["listings_created"] == 0
     # Sin cambios de precio, km o texto no se repite el snapshot.
@@ -145,7 +145,7 @@ def test_scrape_autoscout24_task_ingests(monkeypatch) -> None:
     monkeypatch.setattr(tasks, "AutoScout24Scraper", lambda **kwargs: scraper)
     monkeypatch.setattr(tasks, "save_raw", lambda *a, **k: None)
 
-    result = tasks.scrape_autoscout24(max_pages=1, enqueue_image_downloads=False)
+    result = tasks.scrape_autoscout24(max_pages=1)
 
     assert result["source"] == "autoscout24"
     assert result["listings"] == 16  # 8 países EU × 2 listings del fixture
@@ -199,7 +199,7 @@ def test_scrape_coches_net_task_ingests(monkeypatch) -> None:
     monkeypatch.setattr(tasks, "CochesNetScraper", lambda **kwargs: FakeCochesNetScraper())
     monkeypatch.setattr(tasks, "save_raw", lambda *a, **k: None)
 
-    result = tasks.scrape_coches_net(max_pages=1, enqueue_image_downloads=False)
+    result = tasks.scrape_coches_net(max_pages=1)
 
     assert result["source"] == "coches_net"
     assert result["listings_created"] == 1
@@ -232,87 +232,6 @@ def _make_committed_listing(raw_data: dict) -> int:
         )
         db.commit()
         return listing.id
-
-
-def test_download_listing_images_task(monkeypatch, tmp_path) -> None:
-    from workers import tasks
-
-    listing_id = _make_committed_listing(
-        {
-            "image_urls": [
-                "https://pictures.mobile.de/1?a=1",
-                "https://pictures.mobile.de/2.png",
-            ]
-        }
-    )
-    monkeypatch.setattr("app.services.raw_store._DEFAULT_ROOT", tmp_path)
-    monkeypatch.setattr(tasks, "_enqueue_analyze", lambda *a, **k: None)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        content_type = "image/png" if request.url.path.endswith(".png") else "image/jpeg"
-        return httpx.Response(200, content=b"\x00\x01fake-image", headers={"content-type": content_type})
-
-    monkeypatch.setattr(
-        "app.services.listing_images._image_client",
-        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-
-    result = tasks.download_listing_images(listing_id)
-
-    assert result["status"] == "done"
-    assert result["downloaded"] == 2
-    assert result["failed"] == 0
-
-    image_dir = tmp_path / "mobile_de" / "images" / "IMG-001"
-    assert (image_dir / "01.jpg").read_bytes() == b"\x00\x01fake-image"
-    assert (image_dir / "02.png").read_bytes() == b"\x00\x01fake-image"
-    manifest = image_dir / "manifest.json"
-    assert manifest.exists()
-    assert len(__import__("json").loads(manifest.read_text(encoding="utf-8"))["images"]) == 2
-
-
-def test_download_listing_images_enqueues_analyze(monkeypatch, tmp_path) -> None:
-    from workers import tasks
-
-    listing_id = _make_committed_listing({"image_urls": ["https://pictures.mobile.de/1"]})
-    monkeypatch.setattr("app.services.raw_store._DEFAULT_ROOT", tmp_path)
-    enqueued: list[int] = []
-    monkeypatch.setattr(tasks, "_enqueue_analyze", lambda lid: enqueued.append(lid))
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, content=b"x", headers={"content-type": "image/jpeg"})
-
-    monkeypatch.setattr(
-        "app.services.listing_images._image_client",
-        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-
-    tasks.download_listing_images(listing_id)
-
-    assert enqueued == [listing_id]
-
-
-def test_download_listing_images_reports_failures(monkeypatch, tmp_path) -> None:
-    from workers import tasks
-
-    listing_id = _make_committed_listing(
-        {"image_urls": ["https://pictures.mobile.de/1", "https://pictures.mobile.de/2"]}
-    )
-    monkeypatch.setattr("app.services.raw_store._DEFAULT_ROOT", tmp_path)
-    monkeypatch.setattr(tasks, "_enqueue_analyze", lambda *a, **k: None)
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(403 if request.url.path.endswith("/2") else 200, content=b"data")
-
-    monkeypatch.setattr(
-        "app.services.listing_images._image_client",
-        lambda: httpx.Client(transport=httpx.MockTransport(handler)),
-    )
-
-    result = tasks.download_listing_images(listing_id)
-
-    assert result["downloaded"] == 1
-    assert result["failed"] == 1
 
 
 def test_update_listing_status_task() -> None:
@@ -613,12 +532,14 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
     analyzed_id = _listing("P-3")
     repeated_id = _listing("P-4")
     outdated_id = _listing("P-5")
+    new_photos_id = _listing("P-6")
 
     with Session(engine) as db:
         done = {"value_version": PHOTO_VALUE_VERSION, "model_version": MODEL_VERSION}
         db.get(Listing, analyzed_id).photo_signals = done
         # Con nota, pero mirado por un detector de daños anterior: detrás de los que no la tienen.
         db.get(Listing, outdated_id).photo_signals = done | {"model_version": "anterior"}
+        db.get(Listing, new_photos_id).photo_signals = done | {"photos_outdated": True}
         # Puntuado con una versión anterior: hay que repetirlo.
         db.get(Listing, id_b).photo_signals = {"value_version": "photo-value-v0", "value": 0.1}
         db.get(Listing, archived_id).status = ListingStatus.REMOVED
@@ -627,14 +548,19 @@ def test_analyze_pending_listings_enqueues_only_unanalyzed(monkeypatch, tmp_path
 
     monkeypatch.setattr(tasks, "get_vision_analyzer", lambda: object())
     enqueued: list[int] = []
-    monkeypatch.setattr(
-        tasks.analyze_listing_images, "apply_async", lambda args, **_: enqueued.append(args[0])
-    )
+    batches: list[int] = []
+    monkeypatch.setattr(tasks, "_PHOTO_BATCH", 3)
+
+    def send(args, **_):
+        batches.append(len(args[0]))
+        enqueued.extend(args[0])
+
+    monkeypatch.setattr(tasks.analyze_images_batch, "apply_async", send)
 
     result = tasks.analyze_pending_listings(limit=50)
 
-    assert result["enqueued"] == 4
-    assert enqueued == [id_b, id_a, outdated_id, archived_id]  # el histórico, al final
+    assert (result["enqueued"], batches) == (5, [3, 2])
+    assert enqueued == [id_b, id_a, new_photos_id, outdated_id, archived_id]  # el histórico, al final
     assert analyzed_id not in enqueued
 
 
@@ -714,33 +640,57 @@ def test_photo_sample_covers_the_whole_gallery() -> None:
     assert _photo_sample(urls[:5]) == urls[:5]
 
 
-@pytest.mark.parametrize("cv_enabled", [True, False])
-def test_photos_are_only_downloaded_when_cv_is_enabled(monkeypatch, cv_enabled: bool) -> None:
+def test_a_search_sends_no_message_per_ad(monkeypatch) -> None:
+    """Con uno por anuncio se agotó en cuatro días el plan gratuito de Upstash."""
     from types import SimpleNamespace
 
     from app.services.ingest import IngestResult
     from workers import tasks
 
     _patch_lock(monkeypatch)
-    photos: list[int] = []
-    texts: list[int] = []
-    monkeypatch.setattr(tasks.settings, "cv_enabled", cv_enabled)
+    sent: list = []
+    monkeypatch.setattr(tasks.celery_app, "send_task", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr("celery.app.task.Task.apply_async", lambda *a, **k: sent.append(a))
     monkeypatch.setattr(tasks, "SessionLocal", lambda: SimpleNamespace(commit=lambda: None, close=lambda: None))
-    monkeypatch.setattr(tasks, "ingest_listings", lambda *_: IngestResult(changed_listing_ids=[7]))
+    monkeypatch.setattr(
+        tasks, "ingest_listings", lambda *_: IngestResult(listings_created=7, affected_listing_ids=[*range(7)])
+    )
     monkeypatch.setattr(tasks, "publish_last_run", lambda *_: None)
-    monkeypatch.setattr(tasks.download_listing_images, "delay", photos.append)
-    monkeypatch.setattr(tasks.enrich_listing_text, "delay", texts.append)
 
     tasks._run_scrape(
-        "autoscout24",
-        SimpleNamespace(run=lambda **_: []),
-        max_pages=1,
-        save_raw_response=False,
-        enqueue_image_downloads=True,
+        "autoscout24", SimpleNamespace(run=lambda **_: []), max_pages=1, save_raw_response=False
     )
+    assert sent == []
 
-    assert photos == ([7] if cv_enabled else [])
-    assert texts == [7]
+
+def test_a_strange_ad_does_not_stop_the_photo_batch(monkeypatch) -> None:
+    from workers import tasks
+
+    seen: list[int] = []
+
+    def analyze(listing_id: int) -> None:
+        seen.append(listing_id)
+        if listing_id == 1:
+            raise ValueError
+
+    monkeypatch.setattr(tasks, "analyze_listing_images", analyze)
+    assert tasks.analyze_images_batch([1, 2, 3]) == {"listings": 3, "failed": 1}
+    assert seen == [1, 2, 3]
+
+
+def test_rereading_a_portal_only_marks_its_ads() -> None:
+    from app.db.session import engine
+    from app.models import Listing
+    from workers import tasks
+
+    listing_id = _make_committed_listing({})
+    with Session(engine) as db:
+        db.get(Listing, listing_id).text_signals = {"detail_fetched": True}
+        db.commit()
+    assert tasks.reanalyze_source_text("coches_net")["marked"] == 0
+    assert tasks.reanalyze_source_text("mobile_de")["marked"] == 1
+    with Session(engine) as db:
+        assert db.get(Listing, listing_id).text_signals == {"detail_fetched": True, "detail_outdated": True}
 
 
 def test_spain_is_searched_in_depth_without_repeating_cars(monkeypatch) -> None:
@@ -823,7 +773,7 @@ def test_photos_are_deleted_after_the_analysis_unless_kept(monkeypatch, tmp_path
 def test_photo_tasks_wait_for_the_rest() -> None:
     from workers import tasks
 
-    assert tasks.download_listing_images.priority == tasks.analyze_listing_images.priority == 9
+    assert tasks.analyze_images_batch.priority == 9
 
 
 def test_the_photo_model_leaves_memory_for_other_tasks(monkeypatch) -> None:
@@ -832,7 +782,7 @@ def test_the_photo_model_leaves_memory_for_other_tasks(monkeypatch) -> None:
     released: list[bool] = []
     monkeypatch.setattr(tasks, "release_vision_analyzer", lambda: released.append(True))
 
-    tasks._free_photo_model(task=tasks.analyze_listing_images)
+    tasks._free_photo_model(task=tasks.analyze_images_batch)
     assert released == []
     tasks._free_photo_model(task=tasks.scrape_autoscout24)
     assert released == [True]

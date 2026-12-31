@@ -267,58 +267,6 @@ def test_ingest_collects_affected_listing_ids(db_session) -> None:
     assert len(set(result.affected_listing_ids)) == 2
 
 
-def test_ingest_changed_listing_ids_new_listings(db_session) -> None:
-    result = ingest_listings(db_session, [_make_nl()])
-    db_session.commit()
-    assert len(result.changed_listing_ids) == 1
-
-
-def test_ingest_changed_listing_ids_empty_when_identical(db_session) -> None:
-    first = _make_nl(
-        source_listing_id="1", scraped_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
-        image_urls=["https://img.example/1.jpg"],
-    )
-    second = _make_nl(
-        source_listing_id="1", scraped_at=datetime(2026, 8, 2, tzinfo=timezone.utc),
-        image_urls=["https://img.example/1.jpg"],
-    )
-    ingest_listings(db_session, [first])
-    result = ingest_listings(db_session, [second])
-    db_session.commit()
-    assert len(result.affected_listing_ids) == 1
-    assert result.changed_listing_ids == []
-
-
-def test_ingest_changed_listing_ids_on_image_change(db_session) -> None:
-    first = _make_nl(
-        source_listing_id="1", scraped_at=datetime(2026, 8, 1, tzinfo=timezone.utc),
-        image_urls=["https://img.example/1.jpg"],
-    )
-    second = _make_nl(
-        source_listing_id="1", scraped_at=datetime(2026, 8, 2, tzinfo=timezone.utc),
-        image_urls=["https://img.example/1.jpg", "https://img.example/2.jpg"],
-    )
-    ingest_listings(db_session, [first])
-    result = ingest_listings(db_session, [second])
-    db_session.commit()
-    assert len(result.changed_listing_ids) == 1
-
-
-def test_ingest_changed_listing_ids_on_stale_reactivation(db_session) -> None:
-    stale = Listing(
-        source="mobile_de",
-        source_listing_id="1001",
-        first_seen_at=datetime.now(timezone.utc),
-        status=ListingStatus.STALE,
-    )
-    db_session.add(stale)
-    db_session.commit()
-
-    result = ingest_listings(db_session, [_make_nl()])
-    db_session.commit()
-    assert len(result.changed_listing_ids) == 1
-
-
 def test_repeated_sighting_does_not_add_a_snapshot(db_session) -> None:
     first = _make_nl()
     ingest_listings(db_session, [first])
@@ -485,7 +433,7 @@ def test_photo_order_is_not_a_change_but_a_corrected_fuel_is(db_session) -> None
     ingest_listings(db_session, [_make_nl(image_urls=photos, fuel="hybrid")])
 
     same = ingest_listings(db_session, [_make_nl(image_urls=photos[::-1], fuel="hybrid")])
-    assert (same.snapshots_appended, same.changed_listing_ids) == (0, [])
+    assert same.snapshots_appended == 0
 
     corrected = ingest_listings(db_session, [_make_nl(image_urls=photos, fuel="plug-in-hybrid")])
     assert (corrected.snapshots_appended, corrected.events_emitted) == (1, 0)
@@ -539,4 +487,17 @@ def test_ads_saved_the_old_way_are_not_repeated(db_session) -> None:
     snapshot.raw_data = ad.model_dump(mode="json")
     db_session.flush()
     result = ingest_listings(db_session, [ad])
-    assert (result.snapshots_appended, result.changed_listing_ids) == (0, [])
+    assert result.snapshots_appended == 0
+
+
+def test_new_photos_send_the_ad_back_to_the_analysis(db_session) -> None:
+    ingest_listings(db_session, [_make_nl(image_urls=["https://x/1.jpg"])])
+    listing = db_session.scalar(select(Listing))
+    listing.photo_signals = {"value": 0.4}
+    db_session.flush()
+
+    ingest_listings(db_session, [_make_nl(image_urls=["https://x/1.jpg"])])
+    assert listing.photo_signals == {"value": 0.4}
+
+    ingest_listings(db_session, [_make_nl(image_urls=["https://x/1.jpg", "https://x/2.jpg"])])
+    assert listing.photo_signals == {"value": 0.4, "photos_outdated": True}  # la nota sigue

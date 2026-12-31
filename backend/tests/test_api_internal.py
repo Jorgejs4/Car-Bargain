@@ -35,7 +35,7 @@ def test_internal_triggers_task(monkeypatch) -> None:
     response = client.post(
         "/internal/scrapers/mobile-de",
         headers={"X-Internal-Key": "dev-internal-key-change-me"},
-        json={"max_pages": 2, "enqueue_image_downloads": False},
+        json={"max_pages": 2},
     )
     assert response.status_code == 200
     body = response.json()
@@ -45,7 +45,6 @@ def test_internal_triggers_task(monkeypatch) -> None:
     assert captured["kwargs"] == {
         "max_pages": 2,
         "save_raw_response": True,
-        "enqueue_image_downloads": False,
     }
 
 
@@ -65,7 +64,6 @@ def test_internal_trigger_defaults(monkeypatch) -> None:
     assert captured["kwargs"] == {
         "max_pages": 1,
         "save_raw_response": True,
-        "enqueue_image_downloads": True,
     }
 
 

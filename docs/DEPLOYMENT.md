@@ -85,6 +85,13 @@ Las tres últimas opciones y `polling_interval` (en `workers/celery_app.py`) son
 necesarias para el plan gratuito de Upstash (500.000 comandos al mes): sin ellas
 el worker gasta en reposo unos 3,9 millones.
 
+Cada mensaje a la cola gasta unos 11 comandos, así que nada se encola por anuncio: las
+búsquedas no envían mensajes, y las fichas y las fotos pendientes van en lotes. El 29 de
+diciembre de 2026, con unos 10.000 mensajes al día, el cupo se agotó en cuatro días y el
+worker se paró. Medido con lotes: 1,7 comandos por minuto en reposo y unos 95 mensajes por
+turno, unos 8.000 comandos al día de los 16.000 que caben. Si se agota, el registro del worker
+dice `max requests limit exceeded` y `/internal/worker-status` sale `"online": false`.
+
 - Una sola instancia: con dos, cada tarea se programaría dos veces.
 - `--purge` vacía la cola al arrancar. No se pierde trabajo: cada turno vuelve a
   buscar lo pendiente. Sin él, el worker empezaría por las tareas acumuladas

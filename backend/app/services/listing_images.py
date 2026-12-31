@@ -1,6 +1,6 @@
 """Descarga y localización local de las imágenes de un anuncio.
 
-Compartida por las tareas `images.download` (archivo raw) e `images.analyze`
+La usa `images.analyze`
 (análisis CV). Es idempotente: las imágenes ya descargadas se reutilizan.
 """
 
