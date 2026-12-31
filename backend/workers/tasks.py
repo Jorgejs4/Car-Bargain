@@ -52,6 +52,7 @@ from app.services.photo_analysis import (
 from app.services.photo_value import PHOTO_VALUE_VERSION, photo_value
 from app.services.raw_store import save_raw
 from app.services.status import mark_unseen_as_stale
+from app.services.storage import free_space
 from app.services.vision import (
     MODEL_VERSION,
     VisionUnavailableError,
@@ -981,12 +982,12 @@ def analyze_pending_listings(limit: int = settings.cv_listings_per_run) -> dict:
 
 @celery_app.task(name="status.update_listings")
 def update_listing_status() -> dict:
-    """Deja de ofrecer los anuncios que llevan días sin aparecer en su portal."""
+    """Deja de ofrecer los anuncios que llevan días sin aparecer y borra los que ya no caben."""
     db = SessionLocal()
     try:
         stale = mark_unseen_as_stale(db)
         db.commit()
-        return {"stale": stale}
+        return {"stale": stale, **free_space(db)}
     except Exception:
         db.rollback()
         raise
