@@ -159,6 +159,8 @@ const MARKET_WARNINGS: Record<MarketWarning, string> = {
   auction: "Es una subasta: el precio es la puja actual, no lo que costará el coche.",
   new_vehicle_vat:
     "Con 6.000 km o menos puede contar como vehículo nuevo y pagar el IVA en destino. Los costes no lo incluyen.",
+  unregistered:
+    "Está a estrenar: al revenderlo ya sería de segunda mano y su precio depende de extras que no se comparan, así que no cuenta como oportunidad.",
   unknown_co2:
     "Se desconoce el CO₂, así que el impuesto español se calcula con el tipo máximo. El coste real puede ser menor.",
   old_tax_rules: "Los impuestos de este año aún no se han revisado: se usan los últimos conocidos.",

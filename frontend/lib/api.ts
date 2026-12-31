@@ -157,7 +157,7 @@ export interface ImportDestination {
   roi: number | null;
 }
 
-export type MarketWarning = "suspicious_price" | "auction" | "new_vehicle_vat" | "unknown_co2" | "old_tax_rules";
+export type MarketWarning = "suspicious_price" | "auction" | "new_vehicle_vat" | "unregistered" | "unknown_co2" | "old_tax_rules";
 
 export interface MarketAnalysis {
   excluded: "problem" | null;
