@@ -34,6 +34,9 @@ celery_app.conf.update(
     # segundo (2,6 millones al mes); la espera larga recibe la tarea igual de rápido.
     # La segunda opción revisa cada 10 minutos, y no cada 100 segundos, si hay tareas a medias.
     broker_transport_options={"polling_interval": 60, "unacked_restore_interval": 60},
+    # El canal para `celery inspect` y `control` nadie lo usa y obliga a preguntar a
+    # Redis cada minuto: sin él, el gasto en reposo baja de unos 4,6 a 1,6 comandos.
+    worker_enable_remote_control=False,
 )
 
 # Red de seguridad: si una tarea lleva el proceso más allá de esto, Celery lo
