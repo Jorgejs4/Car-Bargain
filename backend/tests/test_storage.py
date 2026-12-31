@@ -33,7 +33,12 @@ def _left(db) -> set[str]:
 @pytest.fixture()
 def used(monkeypatch):
     """Finge los MB ocupados."""
-    return lambda mb: monkeypatch.setattr(storage, "_USED_BYTES", select(mb * MB))
+
+    def fake(mb: int) -> None:
+        monkeypatch.setattr(storage, "_disk_bytes", lambda _: mb * MB)
+        monkeypatch.setattr(storage, "_data_bytes", lambda _: mb * MB)
+
+    return fake
 
 
 def test_real_size_below_the_limit_deletes_nothing(committed_session) -> None:
@@ -46,6 +51,16 @@ def test_real_size_below_the_limit_deletes_nothing(committed_session) -> None:
     assert _left(committed_session) == {"viejo"}
 
 
+def test_free_gaps_on_disk_do_not_delete_anything(committed_session, monkeypatch) -> None:
+    _add(committed_session, "viejo", days_unseen=300)
+    before = storage._data_bytes(committed_session)
+    monkeypatch.setattr(storage, "_disk_bytes", lambda _: 1000 * MB)
+
+    assert storage.free_space(committed_session, max_mb=700)["deleted"] == 0
+    _add(committed_session, "otro", days_unseen=300)
+    assert storage._data_bytes(committed_session) > before
+
+
 def test_deletes_only_what_exceeds_starting_with_the_longest_unseen(committed_session, used) -> None:
     for days in range(1, 11):
         _add(committed_session, f"caducado-{days}", days_unseen=days)
@@ -53,7 +68,7 @@ def test_deletes_only_what_exceeds_starting_with_the_longest_unseen(committed_se
 
     result = storage.free_space(committed_session, max_mb=700)
 
-    assert result == {"used_mb": 1000, "deleted": 3, "deleted_active": 0}
+    assert result == {"disk_mb": 1000, "used_mb": 1000, "deleted": 3, "deleted_active": 0}
     assert _left(committed_session) == {f"caducado-{days}" for days in range(1, 8)}
     assert committed_session.scalar(select(func.count()).select_from(ListingSnapshot)) == 7
 

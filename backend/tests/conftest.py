@@ -47,8 +47,6 @@ def _test_database():
     _drop_migration_only_tables(engine)
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
-    with engine.begin() as conn:
-        conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_freespacemap"))
     yield
     _drop_migration_only_tables(engine)
     Base.metadata.drop_all(engine)

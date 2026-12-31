@@ -11,24 +11,22 @@ from sqlalchemy import delete, exists, func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.models import FavoriteListing, Listing, ListingStatus
+from app.models import (
+    FavoriteListing,
+    Listing,
+    ListingEvent,
+    ListingSnapshot,
+    ListingStatus,
+    PhotoAnalysis,
+    VehicleMatch,
+)
 
 logger = logging.getLogger(__name__)
 
-# PostgreSQL no devuelve el sitio de lo borrado, lo reutiliza: el tamaño de la base no baja
-# aunque haya sitio de sobra, así que hay que descontarlo. Solo cuentan los huecos en los que
-# cabe una fila de las grandes (unos 2 KB); los menores se quedan vacíos.
-_USED_BYTES = text(
-    """
-    SELECT pg_database_size(current_database()) - coalesce(sum(page.avail), 0)
-    FROM pg_class
-    CROSS JOIN LATERAL pg_freespace(pg_class.oid) AS page
-    WHERE relkind IN ('r', 't', 'i')
-      AND page.avail > 2100
-      AND relnamespace IN ('public'::regnamespace, 'pg_toast'::regnamespace)
-    """
-)
-_TABLES = "listings, listing_snapshots, listing_events, photo_analyses, vehicle_matches"
+_MB = 1024 * 1024
+# Bytes de cabecera y puntero que PostgreSQL añade a cada fila.
+_ROW_OVERHEAD = 28
+_TABLES = [m.__table__ for m in (Listing, ListingSnapshot, ListingEvent, PhotoAnalysis, VehicleMatch)]
 
 
 def free_space(session: Session, max_mb: int = settings.database_max_mb) -> dict[str, int]:
@@ -36,12 +34,11 @@ def free_space(session: Session, max_mb: int = settings.database_max_mb) -> dict
 
     Nunca borra los favoritos, los vendidos ni los históricos: no se pueden recuperar.
     """
-    limit = max_mb * 1024 * 1024
-    used = _used_bytes(session)
+    limit = max_mb * _MB
+    used = disk = _disk_bytes(session)
     if used > limit:
-        # Lo que dejan las actualizaciones no cuenta como libre hasta limpiarlo.
         _vacuum(session)
-        used = _used_bytes(session)
+        used = _data_bytes(session)
     deleted = []
     if used > limit:
         listings = session.scalar(select(func.count()).select_from(Listing))
@@ -61,21 +58,41 @@ def free_space(session: Session, max_mb: int = settings.database_max_mb) -> dict
             .returning(Listing.status)
             .execution_options(synchronize_session=False)
         ).all()
-        session.commit()
         _vacuum(session)
     active = deleted.count(ListingStatus.ACTIVE)
     if active:
         logger.warning("Base llena: %s anuncios activos borrados por falta de sitio", active)
-    return {"used_mb": used // (1024 * 1024), "deleted": len(deleted), "deleted_active": active}
+    return {
+        "disk_mb": disk // _MB,
+        "used_mb": used // _MB,
+        "deleted": len(deleted),
+        "deleted_active": active,
+    }
 
 
-def _used_bytes(session: Session) -> int:
-    used = int(session.scalar(_USED_BYTES))
-    session.commit()
-    return used
+def _disk_bytes(session: Session) -> int:
+    return session.scalar(select(func.pg_database_size(func.current_database())))
+
+
+def _data_bytes(session: Session) -> int:
+    """Lo que pesan las filas y los índices, sin los huecos.
+
+    PostgreSQL no devuelve el sitio de lo borrado, lo reutiliza: el disco no baja aunque
+    haya sitio de sobra, y decidir por él borraría anuncios sin parar.
+    """
+    total = 0
+    for table in _TABLES:
+        row = sum(func.coalesce(func.pg_column_size(column), 0) for column in table.columns)
+        total += session.scalar(select(func.coalesce(func.sum(row + _ROW_OVERHEAD), 0)))
+        total += session.scalar(select(func.pg_indexes_size(table.name)))
+    return int(total)
 
 
 def _vacuum(session: Session) -> None:
-    """Deja reutilizable el sitio de las filas borradas o reescritas."""
+    """Deja reutilizable el sitio de las filas borradas o reescritas.
+
+    PostgreSQL lo hace solo, pero no mientras Neon está apagado entre turnos.
+    """
+    session.commit()
     with session.get_bind().connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-        conn.execute(text(f"VACUUM {_TABLES}"))
+        conn.execute(text(f"VACUUM (PARALLEL 0) {', '.join(table.name for table in _TABLES)}"))

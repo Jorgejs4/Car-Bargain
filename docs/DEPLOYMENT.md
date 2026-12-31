@@ -38,10 +38,11 @@ proyecto (<https://neon.com/docs/introduction/plans>). Para no agotarlo:
 - con 1 GB en disco Neon rechaza las escrituras. Tras cada turno, `status.update_listings` mide
   lo ocupado y, si pasa de 600 MB (`DATABASE_MAX_MB`), borra anuncios enteros con su historial:
   primero los que ya no están activos y, dentro de cada grupo, los que hace más que no se ven.
-  Nunca borra favoritos, vendidos ni históricos. Caben unos 75.000 coches. Si el registro del
+  Nunca borra favoritos, vendidos ni históricos. Caben entre 60.000 y 75.000 coches. Si el registro del
   worker dice «Base llena», ya no caben ni los activos: buscar menos modelos por turno.
   El disco ocupa más que los datos porque PostgreSQL reutiliza los huecos pero no los devuelve;
-  simulando 100 turnos llegó a vez y media el límite, por eso son 600 y no 1.000.
+  simulando 100 turnos llegó a ser 1,4 veces los datos, por eso son 600 y no 1.000. El resultado
+  de la tarea dice cuánto hay en disco (`disk_mb`): si pasa de 950, bajar el límite.
 
 Configura estos secretos del repositorio:
 
@@ -109,8 +110,8 @@ Variables necesarias: `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`,
 `INTERNAL_API_KEY`, `ENVIRONMENT`, `SCRAPER_SCHEDULER` y `CV_ENABLED`.
 
 Antes de publicar una versión con migraciones nuevas, aplicarlas en Neon: la API y el worker
-fallan si falta una columna o la extensión. Orden: migración, API y worker, y por último la web. La última es
-`a4c8e2f6b9d1` (extensión `pg_freespacemap`, para medir el sitio libre).
+fallan si falta una columna. Orden: migración, API y worker, y por último la web. La última es
+`e8f1a3c5d7b9`; el margen neto aparece cuando el worker vuelve a valorar.
 
 Turnos (hora de Madrid): búsqueda, fichas y fotos a las 0, 6, 12 y 18 h;
 caducidad, limpieza por espacio, valoración y alertas a las 1, 7, 13 y 19 h.
