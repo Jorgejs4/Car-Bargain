@@ -120,6 +120,11 @@ Un anuncio que no se vuelve a ver en 7 días (`STATUS_UNSEEN_STALE_DAYS`) pasa a
 `STALE` y deja de ofrecerse. No se marca `REMOVED`, porque las búsquedas por
 modelo no recorren todo el portal.
 
+## Vercel: la web
+
+`frontend/vercel.json` ejecuta la web en Londres (`lhr1`), junto a la API de Northflank. Por
+defecto Vercel la ejecuta en Washington y cada visita cruzaba el Atlántico dos veces de más.
+
 ## Análisis de texto sin coste
 
 El filtro de seguridad usa un analizador local `lexicon-v3` y no envía
