@@ -12,7 +12,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_internal_key
-from app.db.session import get_db
+from app.db.session import get_db, get_read_db
 from app.models import Listing, ListingEvent, ListingEventType, ListingStatus
 from app.schemas import ListingDetail, ListingListItem
 from app.schemas.pagination import Page
@@ -93,7 +93,7 @@ def _page(items: list[dict], total: int, page: int, page_size: int) -> Page[List
 
 @router.get("", response_model=Page[ListingListItem], summary="Lista de listings paginada")
 def list_listings(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_read_db),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     status: str | None = Query(default=ListingStatus.ACTIVE.value),
@@ -117,7 +117,7 @@ def list_listings(
 
 @router.get("/active", response_model=Page[ListingListItem], summary="Listings activos")
 def active_listings(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_read_db),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     sort_by: str = Query("last_seen", description="Campo: price, mileage, year, last_seen"),
@@ -132,7 +132,7 @@ def active_listings(
 
 @router.get("/historical", response_model=Page[ListingListItem], summary="Histórico completo de ofertas")
 def historical_listings(
-    db: Session = Depends(get_db),
+    db: Session = Depends(get_read_db),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     sort_by: str = Query("last_seen", description="Campo: price, mileage, year, last_seen"),
@@ -150,7 +150,7 @@ def historical_listings(
 
 
 @router.get("/{listing_id}", response_model=ListingDetail, summary="Detalle de un listing")
-def get_listing(listing_id: int, db: Session = Depends(get_db)) -> ListingDetail:
+def get_listing(listing_id: int, db: Session = Depends(get_read_db)) -> ListingDetail:
     detail = listings_query.get_listing_detail(db, listing_id)
     if detail is None:
         raise HTTPException(status_code=404, detail="Listing no encontrado")

@@ -10,7 +10,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import Float, Integer, asc, case, cast, desc, func, or_, select
+from sqlalchemy import Float, Integer, asc, case, cast, desc, func, or_, select, true
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
@@ -323,40 +323,60 @@ def list_listings(
     dashboard: no mezclar datos live con históricos). Pasar `status=None` para
     incluir cualquier estado, o `is_historical=True` para el archivo histórico.
     """
+    # Primero se eligen los anuncios de la página, solo con su identificador, y después se
+    # leen sus datos: ordenar todos los activos con sus análisis y fotos tardaba medio segundo.
     latest = latest_snapshots()
-    base = (
-        select(
-            Listing,
-            Vehicle,
-            latest.c.price,
-            latest.c.currency,
-            latest.c.mileage,
-            latest.c.title,
-            latest.c.condition_signals,
-            latest_photos(Listing.id).label("image_urls"),
-            latest.c.raw_data["financed_price"].label("financed_price"),
-            *(own_field(latest.c.raw_data, name).label(name) for name in _OWN_FIELDS),
-        )
+    sort_col = _SORT_COLUMNS.get(sort_by, _SORT_COLUMNS["last_seen"])(latest)
+    matches = (
+        # El total viaja con las filas: la base está en otro continente y cada consulta
+        # suelta cuesta unos 90 ms.
+        select(Listing.id, sort_col.label("sort_key"), func.count().over().label("total"))
+        # PostgreSQL descarta estas uniones cuando ni el filtro ni el orden las usan.
         .outerjoin(latest, latest.c.listing_id == Listing.id)
         .outerjoin(Vehicle, Vehicle.id == Listing.vehicle_id)
         .where(*build_conditions(latest, **filters))
     )
 
-    sort_col_fn = _SORT_COLUMNS.get(sort_by, _SORT_COLUMNS["last_seen"])
-    sort_col = sort_col_fn(latest)
-    order_clause = desc(sort_col) if sort_order == "desc" else asc(sort_col)
-    # El total viaja con las filas: la base está en otro continente y cada consulta
-    # suelta cuesta unos 90 ms.
+    def ordered(query, key, listing_id):
+        return query.order_by((desc(key) if sort_order == "desc" else asc(key)).nullslast(), listing_id.desc())
+
+    chosen = (
+        ordered(matches, sort_col, Listing.id).limit(page_size).offset((page - 1) * page_size).subquery()
+    )
+    snapshot = (
+        select(ListingSnapshot)
+        .where(ListingSnapshot.listing_id == chosen.c.id)
+        .order_by(ListingSnapshot.scraped_at.desc(), ListingSnapshot.id.desc())
+        .limit(1)
+        .lateral()
+    )
     rows = session.execute(
-        base.add_columns(func.count().over().label("total"))
-        .order_by(order_clause.nullslast(), Listing.id.desc())
-        .limit(page_size)
-        .offset((page - 1) * page_size)
+        ordered(
+            select(
+                Listing,
+                Vehicle,
+                snapshot.c.price,
+                snapshot.c.currency,
+                snapshot.c.mileage,
+                snapshot.c.title,
+                snapshot.c.condition_signals,
+                latest_photos(Listing.id).label("image_urls"),
+                snapshot.c.raw_data["financed_price"].label("financed_price"),
+                *(own_field(snapshot.c.raw_data, name).label(name) for name in _OWN_FIELDS),
+                chosen.c.total,
+            )
+            .select_from(chosen)
+            .join(Listing, Listing.id == chosen.c.id)
+            .outerjoin(snapshot, true())
+            .outerjoin(Vehicle, Vehicle.id == Listing.vehicle_id),
+            chosen.c.sort_key,
+            Listing.id,
+        )
     ).all()
     if rows:
         total = rows[0].total
     elif page > 1:  # página fuera de rango: sin filas no hay total
-        total = session.scalar(select(func.count()).select_from(base.subquery())) or 0
+        total = session.scalar(select(func.count()).select_from(matches.subquery())) or 0
     else:
         total = 0
 

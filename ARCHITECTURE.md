@@ -699,7 +699,8 @@ Campos clave de un anuncio: `id`, `make`, `model`, `title`, `price.grossAmount`,
 - `app/api/routes/internal.py` — `POST /internal/scrapers/mobile-de` protegido con
   header `X-Internal-Key` (compara `internal_api_key` de la config, timing-safe);
   encola `scrape.mobile_de` vía Celery. No expuesto al público.
-- `app/services/listings_query.py` — consultas de solo lectura; `Decimal` de la DB se
+- `app/services/listings_query.py` — consultas de solo lectura: la lista elige primero los
+  anuncios de la página y después lee sus datos; `Decimal` de la DB se
   expone como `float` en la frontera de la API (los schemas son la frontera).
 
 ---
