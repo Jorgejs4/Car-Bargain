@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 _BATCH_SIZE = 100
 
 # Datos que solo trae la ficha en alguno de los portales.
-_READ_IN_DETAIL = ("co2_g_km", "weight_kg", "transmission")
+_READ_IN_DETAIL = ("co2_g_km", "weight_kg", "transmission", "equipment", "upholstery")
 # Lo único que se compara con el anuncio anterior: el resto ni se pide a la base de datos.
 _COMPARED = (*_READ_IN_DETAIL, "fuel", "year", "specs", "financed_price")
 

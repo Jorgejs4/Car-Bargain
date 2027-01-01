@@ -70,6 +70,13 @@ el combustible de los anuncios parecidos y se equivocaba: tomaba algún 1.4 TSI 
 
 Son precios de anuncio. No equivalen a precios de venta cerrada.
 
+## Extras
+
+Cada ficha de AutoScout24 que se lee guarda sus extras (`equipment`, códigos del portal) y la
+tapicería (`upholstery`) en `raw_data`. **Todavía no cambian ningún precio.** Cuando haya
+suficientes, hay que medir si reducen el fallo y solo entonces usarlos. No se vuelven a pedir
+fichas ya leídas.
+
 ## Margen de la compraventa
 
 El objetivo es comprar en Europa o en España y vender en España. Toda la

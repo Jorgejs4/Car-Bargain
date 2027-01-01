@@ -647,7 +647,7 @@ def _read_detail(listing_id: int) -> dict:
             listing.initial_price += surcharge
         read = {
             name: detail[name]
-            for name in ("co2_g_km", "weight_kg", "transmission")
+            for name in ("co2_g_km", "weight_kg", "transmission", "equipment", "upholstery")
             if detail.get(name) is not None and detail[name] != known.get(name)
         }
         specs = {**(detail.get("specs") or {}), **(known.get("specs") or {})}

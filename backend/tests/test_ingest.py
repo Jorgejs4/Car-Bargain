@@ -411,6 +411,15 @@ def test_search_page_does_not_erase_the_co2(db_session) -> None:
     assert (float(latest.price), latest.raw_data["co2_g_km"]) == (11_500.0, 118.0)
 
 
+def test_search_page_does_not_erase_the_extras(db_session) -> None:
+    ingest_listings(db_session, [_make_nl(equipment=[30, 130], upholstery="Tela")])
+    ingest_listings(
+        db_session, [_make_nl(price=11_500.0, scraped_at=datetime.now(timezone.utc) + timedelta(hours=1))]
+    )
+    latest = db_session.scalar(select(ListingSnapshot).order_by(ListingSnapshot.scraped_at.desc()).limit(1))
+    assert (latest.raw_data["equipment"], latest.raw_data["upholstery"]) == ([30, 130], "Tela")
+
+
 def test_initial_price_and_detail_data_survive_new_searches(db_session) -> None:
     published = datetime(2026, 10, 1, tzinfo=timezone.utc)
     ingest_listings(db_session, [_make_nl(price=12_000, published_at=published)])

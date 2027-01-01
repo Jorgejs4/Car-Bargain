@@ -244,6 +244,13 @@ def _autoscout24_specs(vehicle: Any) -> dict[str, int]:
     return specs
 
 
+def _autoscout24_equipment(vehicle: Any) -> list[int] | None:
+    """Códigos de los extras: `rawData.equipment.as24[].id.raw`."""
+    items = _dig(vehicle, "rawData", "equipment", "as24")
+    codes = {_dig(item, "id", "raw") for item in items} if isinstance(items, list) else set()
+    return sorted(code for code in codes if isinstance(code, int)) or None
+
+
 def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
     """Comentario del vendedor, estado declarado y CO₂ de una ficha de AutoScout24."""
     details = _dig(state, "props", "pageProps", "listingDetails")
@@ -272,6 +279,8 @@ def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
         "co2_g_km": float(co2) if isinstance(co2, (int, float)) else None,
         "weight_kg": float(weight) if weight else None,
         "specs": _autoscout24_specs(vehicle),
+        "equipment": _autoscout24_equipment(vehicle),
+        "upholstery": _clean(_dig(vehicle, "upholstery")),
         "published_at": details.get("createdTimestampWithOffset"),
     }
 
