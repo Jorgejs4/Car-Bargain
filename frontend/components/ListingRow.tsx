@@ -11,6 +11,7 @@ import { conditionLabel, hasSellerProblem, sellerProblems } from "@/lib/conditio
 import {
   carName,
   countryName,
+  fmtDate,
   fmtKm,
   fmtMoney,
   fuelLabel,
@@ -65,6 +66,7 @@ export function ListingRow({ listing }: { listing: ListingListItem }) {
           {sourceLabel(listing.source)}
           {listing.country && `, ${countryName(listing.country)}`}
           {!listing.is_historical && `. ${onSaleLabel(listing)}`}
+          {!listing.is_historical && listing.last_seen_at && `. Comprobado el ${fmtDate(listing.last_seen_at)}`}
         </p>
       </div>
 

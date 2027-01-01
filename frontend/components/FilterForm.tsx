@@ -72,8 +72,10 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
     });
   }
 
+  // En la portada el país se elige con las pestañas: no es un filtro que quitar.
+  const filterKeys = TEXT_FILTERS.filter((key) => mode !== "home" || key !== "region");
   const activeCount =
-    TEXT_FILTERS.filter((key) => values[key]).length + (mode === "home" && !onlyDeals ? 1 : 0) + (onlyDropped ? 1 : 0);
+    filterKeys.filter((key) => values[key]).length + (mode === "home" && !onlyDeals ? 1 : 0) + (onlyDropped ? 1 : 0);
 
   const select = (key: FilterKey, label: string, options: { value: string; label: string }[], all: string, disabled = false) => (
     <Field label={label}>
@@ -118,7 +120,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
           {select("brand", "Marca", brands.map((item) => ({ value: item, label: brandLabel(item) })), "Todas")}
           {select("model", "Modelo", plain(brand ? models : []), "Todos", !brand)}
           {select("variant", "Versión", plain(model ? variants : []), "Todas", !model)}
-          {select("region", "País de origen", REGION_OPTIONS, "Toda Europa")}
+          {mode !== "home" && select("region", "País de origen", REGION_OPTIONS, "Toda Europa")}
           <Range legend="Precio (€)">
             {number("price_min", "Precio mínimo", "Desde")}
             {number("price_max", "Precio máximo", "Hasta")}
@@ -147,7 +149,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
           <button type="button" onClick={() => setOpen(false)} className={`${buttonSecondary} flex-1 lg:hidden`}>Ver resultados</button>
           <button
             type="button"
-            onClick={() => apply(Object.fromEntries([...TEXT_FILTERS, "gangas", "price_dropped"].map((key) => [key, ""])))}
+            onClick={() => apply(Object.fromEntries([...filterKeys, "gangas", "price_dropped"].map((key) => [key, ""])))}
             disabled={!activeCount}
             className={`${buttonSecondary} flex-1`}
           >
@@ -159,7 +161,8 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
 
       {mode === "home" && (
         <div className={`${open ? "block" : "hidden"} border-t border-line p-4 lg:block lg:p-5`}>
-          <SaveSearch filters={Object.fromEntries([...params].filter(([key]) => key !== "page"))} />
+          {/* La pestaña se guarda siempre, para avisar solo de lo que se está mirando. */}
+          <SaveSearch filters={{ ...Object.fromEntries([...params].filter(([key]) => key !== "page")), region: params.get("region")?.toUpperCase() === "ES" ? "ES" : "EU" }} />
         </div>
       )}
     </div>
