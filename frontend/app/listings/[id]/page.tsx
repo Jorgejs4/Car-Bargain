@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
+import { cookies } from "next/headers";
+import { parseRegion, REGION_COOKIE } from "@/lib/regions";
 import {
   fetchListingDetail,
   type ListingDetail,
@@ -44,25 +46,30 @@ import { VehicleSpecs } from "@/components/VehicleSpecs";
 export const dynamic = "force-dynamic";
 
 // `generateMetadata` y la página comparten una sola petición.
-const loadListing = cache(async (id: string, buyer?: Buyer): Promise<ListingDetail> => {
+const loadListing = cache(async (id: string, buyer?: Buyer, region?: string): Promise<ListingDetail> => {
   if (!/^\d+$/.test(id)) notFound();
   try {
-    return await fetchListingDetail(Number(id), buyer);
+    return await fetchListingDetail(Number(id), buyer, region);
   } catch (error) {
     if (error instanceof Error && error.message.includes("API 404")) notFound();
     throw error;
   }
 });
 
+async function chosenRegion() {
+  return parseRegion((await cookies()).get(REGION_COOKIE)?.value);
+}
+
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ comprador?: string }> };
 
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
-  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador));
+  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador), await chosenRegion());
   return { title: `${carName(listing)}, ${fmtMoney(listing.price, listing.currency)}` };
 }
 
 export default async function ListingPage({ params, searchParams }: Props) {
-  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador));
+  const region = await chosenRegion();
+  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador), region);
   return (
     <Page>
       <p><BackLink /></p>
@@ -74,6 +81,7 @@ export default async function ListingPage({ params, searchParams }: Props) {
         <Panel title="Precio máximo de compra">
           <OfferCalculator
             key={`${listing.id}-${listing.buyer}`}
+            region={region}
             terms={{ ...listing.offer, buyer: listing.buyer }}
             askingPrice={listing.price}
             privateSeller={listing.seller_type === "private"}

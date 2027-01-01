@@ -5,6 +5,8 @@ import { Suspense, useEffect, useOptimistic, useRef, useState, useTransition, ty
 import { fetchBrands, fetchModelCounts, fetchModels, fetchVariants, saveSearch, type ModelCount } from "@/lib/api";
 import { parseFilters, parseHomeFilters } from "@/lib/filters";
 import { brandLabel, FUEL_OPTIONS, SELLER_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
+import { RegionSelect } from "@/components/RegionSelect";
+import { useRegion } from "@/lib/region";
 import { BUYER_OPTIONS, parseBuyer } from "@/lib/buyers";
 import { buttonSecondary, controlClass, Field, linkClass, Notice } from "@/components/ui";
 import { loginHref, useSession } from "@/lib/session";
@@ -53,17 +55,18 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
   const countParams = new URLSearchParams(query);
   for (const key of ["brand", "model", "variant", "sort", "page"]) countParams.delete(key);
   const countKey = countParams.toString();
+  const region = useRegion();
 
   useEffect(() => {
     const asked = Object.fromEntries(new URLSearchParams(countKey));
     const filters = mode === "home" ? parseHomeFilters(asked) : parseFilters(asked, "net_margin-desc");
     let current = true;
     // Sin cuentas, los desplegables siguen sirviendo.
-    fetchModelCounts(filters, mode === "history")
+    fetchModelCounts({ ...filters, buyer_region: region }, mode === "history")
       .then((rows) => { if (current) setCounts({ key: countKey, rows }); })
       .catch(() => {});
     return () => { current = false; };
-  }, [countKey, mode]);
+  }, [countKey, mode, region]);
 
   useEffect(() => {
     fetchBrands().then(setBrands).catch(() => {});
@@ -149,6 +152,8 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
             </span>
           </label>
         )}
+
+        <RegionSelect />
 
         <Field label="Compro como">
           <select className={controlClass} value={parseBuyer(params.get("comprador")) ?? ""} onChange={(e) => apply({ comprador: e.target.value })}>
