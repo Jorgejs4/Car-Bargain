@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { evaluateAlerts, fetchPreferences, savePreferences, type AlertPreferences } from "@/lib/api";
 import { buttonPrimary, buttonSecondary, controlClass, Field, Notice, Page, PageHeader, Panel } from "@/components/ui";
 import { RequireSession } from "@/components/RequireSession";
+import { PushPanel } from "@/components/PushPanel";
 import { FUEL_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
 
 type NumberKey =
@@ -138,6 +139,8 @@ function Preferences() {
       <PageHeader title="Configurar avisos">
         Recibirás un aviso cuando un coche cumpla todos estos criterios. Deja vacío lo que no te importe; si no rellenas nada, solo te avisaremos de las oportunidades. También te avisaremos si baja un favorito y si sale un coche o cambia un precio en tus búsquedas guardadas, salvo en las que quites «Avisarme».
       </PageHeader>
+
+      <PushPanel />
 
       <Panel title="Presupuesto">
         <div className="grid gap-4 sm:grid-cols-2">

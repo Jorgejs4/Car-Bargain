@@ -489,6 +489,22 @@ export async function markNotificationRead(id: number): Promise<void> {
   await getJson(`/api/v1/users/me/notifications/${id}/read`, { method: "POST" });
 }
 
+export async function fetchPushKey(): Promise<string> {
+  return (await getJson<{ public_key: string }>("/api/v1/users/me/push/key")).public_key;
+}
+
+function postPush<T>(path: string, payload?: unknown): Promise<T> {
+  return getJson<T>(`/api/v1/users/me/push/${path}`, {
+    method: "POST",
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+export const savePushSubscription = (subscription: PushSubscriptionJSON) => postPush<void>("subscriptions", subscription);
+export const deletePushSubscription = (endpoint: string) => postPush<void>("unsubscribe", { endpoint });
+export const sendTestPush = () => postPush<{ sent: number }>("test");
+
 export interface FavoriteItem {
   id: number;
   listing_id: number;

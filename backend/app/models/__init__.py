@@ -3,6 +3,7 @@ from app.models.listing import Listing, ListingStatus
 from app.models.listing_event import ListingEvent, ListingEventType
 from app.models.listing_snapshot import ListingSnapshot
 from app.models.photo_analysis import PhotoAnalysis
+from app.models.push import PushKey, PushSubscription
 from app.models.user import User
 from app.models.user_saved import FavoriteListing, SavedSearch
 from app.models.vehicle import Vehicle
@@ -19,6 +20,8 @@ __all__ = [
     "Notification",
     "NotificationStatus",
     "PhotoAnalysis",
+    "PushKey",
+    "PushSubscription",
     "SavedSearch",
     "User",
     "Vehicle",

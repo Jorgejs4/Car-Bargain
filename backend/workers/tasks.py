@@ -32,10 +32,12 @@ from app.models import (
     Notification,
     NotificationStatus,
     PhotoAnalysis,
+    PushSubscription,
     User,
     Vehicle,
 )
 from app.schemas.photo_analysis import PhotoAnalysisResult
+from app.services import push
 from app.services.alerts import EvalResult, evaluate_alerts
 from app.services.cash_price import cash_price, listed_price, newly_found_surcharge
 from app.services.detail_text import DetailBlockedError, fetch_listing_detail
@@ -1036,6 +1038,22 @@ def score_bargains() -> dict:
         db.close()
 
 
+def _push_new(db, last_id: int) -> int:
+    """Avisa al móvil de cada cuenta con lo que se le acaba de notificar."""
+    rows = db.execute(
+        select(AlertPreference.user_key, Notification)
+        .join(Notification, Notification.preference_id == AlertPreference.id)
+        .where(
+            Notification.id > last_id,
+            AlertPreference.user_key.in_(select(PushSubscription.user_key)),
+        )
+    )
+    new: dict[str, list[Notification]] = {}
+    for user_key, notification in rows:
+        new.setdefault(user_key, []).append(notification)
+    return sum(push.send(db, user_key, push.summary(items)) for user_key, items in new.items())
+
+
 @celery_app.task(name="alerts.evaluate")
 def evaluate_alerts_task() -> dict:
     """Fase 10: genera notificaciones y envía emails para los que cumplen las preferencias."""
@@ -1068,16 +1086,19 @@ def evaluate_alerts_task() -> dict:
                     emails_failed += 1
 
         db.commit()
+        # Después de guardar: si el envío falla, los avisos siguen en la campana.
+        pushes_sent = _push_new(db, last_id) if result.notified > 0 else 0
         duration_ms = int((time.monotonic() - started) * 1000)
         logger.info(
             "alerts.evaluate: revisados=%s matched=%s notificados=%s dedup=%s "
-            "emails_sent=%s emails_failed=%s (%s ms)",
+            "emails_sent=%s emails_failed=%s pushes_sent=%s (%s ms)",
             result.checked,
             result.matched,
             result.notified,
             result.deduped,
             emails_sent,
             emails_failed,
+            pushes_sent,
             duration_ms,
         )
         return {
@@ -1087,6 +1108,7 @@ def evaluate_alerts_task() -> dict:
             "deduped": result.deduped,
             "emails_sent": emails_sent,
             "emails_failed": emails_failed,
+            "pushes_sent": pushes_sent,
             "duration_ms": duration_ms,
         }
     except Exception:

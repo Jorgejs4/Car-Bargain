@@ -26,6 +26,7 @@ from app.models import (
     ListingStatus,
     Notification,
     NotificationStatus,
+    PushSubscription,
     SavedSearch,
     Vehicle,
 )
@@ -186,6 +187,12 @@ class _Notifier:
 
     def __init__(self, session: Session, pref: AlertPreference, result: EvalResult) -> None:
         self._session, self._pref, self._result = session, pref, result
+        # Con la campana y el email apagados, un móvil suscrito sigue queriendo los avisos.
+        self._wanted = (
+            pref.notify_web
+            or pref.notify_email
+            or session.scalar(select(exists().where(PushSubscription.user_key == pref.user_key)))
+        )
         sent = session.execute(
             select(Notification.listing_id, Notification.body["price"].astext).where(
                 Notification.preference_id == pref.id
@@ -205,7 +212,7 @@ class _Notifier:
         if self.knows(listing) and (kind == "deal" or price in self._sent[listing.id]):
             self._result.deduped += 1
             return
-        if not self._pref.notify_web and not self._pref.notify_email:
+        if not self._wanted:
             return
         title, body = _build_notification(listing, vehicle, snap)
         self._session.add(

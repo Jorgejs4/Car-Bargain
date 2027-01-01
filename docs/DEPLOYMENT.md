@@ -114,7 +114,11 @@ Variables necesarias: `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY`,
 
 Antes de publicar una versión con migraciones nuevas, aplicarlas en Neon: la API y el worker
 fallan si falta una columna. Orden: migración, API y worker, y por último la web. La última es
-`e8f1a3c5d7b9`; el margen neto aparece cuando el worker vuelve a valorar.
+`f9b2c4d6e8a0` (avisos al móvil).
+
+Los avisos al móvil (Web Push) no necesitan cuentas ni variables: la clave se crea sola en
+la tabla `push_keys`. Salen en la ronda de alertas, uno por dispositivo como mucho, y no
+gastan mensajes de Upstash. La ronda de la 1 h también avisa.
 
 Turnos (hora de Madrid): búsqueda, fichas y fotos a las 0, 6, 12 y 18 h;
 caducidad, limpieza por espacio, valoración y alertas a las 1, 7, 13 y 19 h.
