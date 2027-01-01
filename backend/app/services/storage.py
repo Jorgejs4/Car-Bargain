@@ -97,8 +97,8 @@ _COMPACT = (
     # Las mismas fotos, en un snapshot más nuevo.
     f"""update listing_snapshots s set raw_data = s.raw_data - 'image_urls'
     where jsonb_typeof(s.raw_data->'image_urls') = 'array' and {_NEWER}
-    and n.raw_data->'image_urls' @> s.raw_data->'image_urls'
-    and n.raw_data->'image_urls' <@ s.raw_data->'image_urls')""",
+    and (n.raw_data->'image_urls') @> (s.raw_data->'image_urls')
+    and (n.raw_data->'image_urls') <@ (s.raw_data->'image_urls'))""",
     # El mismo estado declarado, en un snapshot más nuevo.
     f"""update listing_snapshots s set condition_signals = null
     where s.condition_signals is not null and {_NEWER}
