@@ -9,6 +9,10 @@
 - Los modelos que se buscan no están en ninguna lista: los descubre y elige `backend/workers/market_census.py` (ver `docs/SCRAPERS.md` §4). No añadir modelos a mano.
 - Escribe toda documentación nueva en español.
 
+## Herramientas del agente
+
+Antes de navegar, esperar despliegues o revisar producción a mano, usar `scripts/agente/` (ver su README): gasta muchos menos tokens.
+
 ## Comandos (Windows / PowerShell, Python 3.12)
 
 - Setup (una vez): `scripts\setup.ps1` — crea `backend\.venv` (Python 3.12), instala deps, copia `.env.example` → `.env`, instala navegador Playwright.
