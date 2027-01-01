@@ -89,3 +89,20 @@ def test_a_big_model_gives_a_price_without_knowing_the_details(committed_session
     body = client.post("/api/v1/valuation", json=CAR | {"version": "Titulo"}).json()
 
     assert body["offer"]["sale_price"] == pytest.approx(20500, rel=0.1)
+
+
+@pytest.mark.parametrize("cars, learned", [(10, False), (40, True)])
+def test_a_listing_shows_the_cars_it_was_compared_with(committed_session, cars, learned) -> None:
+    _seed(committed_session, cars=cars)
+    mine = helpers.make_listing(committed_session, vehicle=helpers.make_vehicle(committed_session), country="DE")
+    helpers.make_snapshot(committed_session, mine, price=15000, mileage=60000)
+    committed_session.commit()
+
+    body = client.get(f"/api/v1/listings/{mine.id}/comparables").json()
+
+    assert body["learned"] is learned
+    spain = body["markets"]["ES"]
+    assert spain["total"] == cars
+    assert len(spain["cars"]) == 8
+    assert mine.id not in [car["id"] for car in spain["cars"]]
+    assert client.get("/api/v1/listings/999999/comparables").status_code == 404

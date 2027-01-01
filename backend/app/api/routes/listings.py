@@ -16,9 +16,10 @@ from app.api.deps import require_internal_key
 from app.db.session import get_db, get_read_db
 from app.models import Listing, ListingEvent, ListingEventType, ListingStatus
 from app.schemas import ListingDetail, ListingListItem
+from app.schemas.comparables import Comparables
 from app.schemas.listing import ModelCount
 from app.schemas.pagination import Page
-from app.services import listings_query
+from app.services import comparables, listings_query
 
 Buyer = Literal["particular", "professional", "professional_no_vat_id"]
 
@@ -173,6 +174,14 @@ def get_listing(
     if detail is None:
         raise HTTPException(status_code=404, detail="Listing no encontrado")
     return ListingDetail.model_validate(detail)
+
+
+@router.get("/{listing_id}/comparables", response_model=Comparables, summary="Coches comparados")
+def get_comparables(listing_id: int, db: Session = Depends(get_read_db)) -> dict:
+    found = comparables.listing_comparables(db, listing_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Listing no encontrado")
+    return found
 
 
 @router.patch(
