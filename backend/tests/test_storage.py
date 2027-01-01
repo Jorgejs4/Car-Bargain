@@ -99,12 +99,18 @@ def test_never_deletes_what_cannot_be_recovered(committed_session, used) -> None
     assert _left(committed_session) == {"vendido", "historico", "favorito"}
 
 
-def test_repeated_data_goes_before_any_listing(committed_session, monkeypatch) -> None:
+def test_only_repeated_data_goes_before_any_listing(committed_session, monkeypatch) -> None:
     listing_id = _add(committed_session, "repetido", days_unseen=1)
     db = committed_session
     db.query(ListingSnapshot).delete()
-    for days, photos in ((3, ["vieja"]), (2, ["nueva"]), (1, None)):
-        raw = {"url": "https://x/1", "title": "Coche", "fuel": "diesel", "financed_price": 9}
+    snapshots = (
+        (4, "Coche antes", ["otra"], "a"),
+        (3, "Coche", ["nueva"], "b"),
+        (2, "Coche", ["nueva"], "b"),
+        (1, "Coche", None, "c"),
+    )
+    for days, raw_title, photos, state in snapshots:
+        raw = {"title": raw_title, "price": 10000.0, "city": "Jaén", "fuel": "diesel"}
         if photos:
             raw["image_urls"] = photos
         db.add(
@@ -112,8 +118,10 @@ def test_repeated_data_goes_before_any_listing(committed_session, monkeypatch) -
                 listing_id=listing_id,
                 scraped_at=NOW - timedelta(days=days),
                 price=10_000,
+                title="Coche",
+                location="Jaén",
                 raw_data=raw,
-                condition_signals={"dia": days},
+                condition_signals={"estado": state},
             )
         )
     db.commit()
@@ -125,12 +133,18 @@ def test_repeated_data_goes_before_any_listing(committed_session, monkeypatch) -
 
     assert result["deleted"] == 0
     assert result["compacted"] > 0
-    oldest, middle, latest = db.scalars(
-        select(ListingSnapshot).order_by(ListingSnapshot.scraped_at)
-    ).all()
-    kept = {"fuel": "diesel", "financed_price": 9}
-    assert oldest.raw_data == kept
-    assert middle.raw_data == kept | {"image_urls": ["nueva"]}
-    assert latest.raw_data == kept
-    assert (oldest.condition_signals, latest.condition_signals) == (None, {"dia": 1})
+    rows = db.scalars(select(ListingSnapshot).order_by(ListingSnapshot.scraped_at)).all()
+    # Lo distinto (título, fotos y estado anteriores) se conserva.
+    assert [row.raw_data for row in rows] == [
+        {"title": "Coche antes", "fuel": "diesel", "image_urls": ["otra"]},
+        {"fuel": "diesel"},
+        {"fuel": "diesel", "image_urls": ["nueva"]},
+        {"fuel": "diesel"},
+    ]
+    assert [row.condition_signals for row in rows] == [
+        {"estado": "a"},
+        None,
+        {"estado": "b"},
+        {"estado": "c"},
+    ]
     assert storage._compact(db) == 0
