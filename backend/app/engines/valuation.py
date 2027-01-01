@@ -48,7 +48,7 @@ from app.engines.import_costs import (
 )
 from app.engines.price_model import MIN_CARS, Estimate, PriceModel, version_words
 from app.engines.repairs import RepairEstimate, estimate_repairs
-from app.engines.resale_costs import estimate_resale
+from app.engines.resale_costs import BUYERS, estimate_resale
 from app.models import Listing, ListingSnapshot, ListingStatus, Vehicle
 from app.services.deal_filters import is_clean_deal
 from app.services.normalization import normalize_identity
@@ -758,9 +758,22 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
     if sale and row.clean and trusted and not vat_risk and not new:
         margin = round(sale - (row.price if total_cost is None else total_cost), 2)
         score = round(margin / sale, 6)
-        resale = estimate_resale(sale_price=sale, purchase_price=row.price)
-        net_margin = round(margin - resale.total, 2)
-        analysis["resale_costs"] = resale.as_dict()
+        analysis["profiles"] = {}
+        for buyer in BUYERS:
+            resale = estimate_resale(
+                sale_price=sale,
+                purchase_price=row.price,
+                buyer=buyer,
+                country=row.country,
+                private_seller=row.seller_type == "private",
+                import_cost=import_cost or 0.0,
+            )
+            analysis["profiles"][buyer] = {
+                "net_margin": round(margin - resale.total, 2),
+                "resale_costs": resale.as_dict(),
+            }
+        chosen = analysis["profiles"][settings.buyer_profile]
+        net_margin, analysis["resale_costs"] = chosen["net_margin"], chosen["resale_costs"]
 
     has_own = bool(own) and trusted
     return {

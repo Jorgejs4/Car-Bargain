@@ -289,9 +289,11 @@ def test_score_all_writes_the_analysis(db_session) -> None:
     assert float(german.predicted_price) == pytest.approx(12_000, abs=5)
     assert float(german.predicted_price_es) == pytest.approx(18_000, abs=5)
     assert float(german.cross_border_margin) == pytest.approx(4_950, abs=5)
-    # De los 4.950 € de margen se van 1.041,32 de IVA y 750 en preparar, garantizar y vender.
-    assert float(german.net_margin) == pytest.approx(3_158.68, abs=5)
-    assert german.roi == pytest.approx(3_158.68 / 13_050, abs=1e-3)
+    # Perfil publicado, un particular: preparar y vender (400) e IRPF del 19 % sobre 4.800.
+    assert float(german.net_margin) == pytest.approx(3_638, abs=5)
+    assert german.roi == pytest.approx(3_638 / 13_050, abs=1e-3)
+    # Un profesional con NIF-IVA, si el concesionario factura en régimen general.
+    assert german.market_analysis["profiles"]["professional"]["net_margin"] == pytest.approx(2_992, abs=5)
     assert result["opportunities"] == 9
     assert german.market_analysis["cheapest"] == ["DE", "ES"]
     assert db_session.get(Listing, broken.id).predicted_price is None
