@@ -4,6 +4,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useOptimistic, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
 import { fetchBrands, fetchModels, fetchVariants, saveSearch } from "@/lib/api";
 import { brandLabel, FUEL_OPTIONS, SELLER_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
+import { BUYER_OPTIONS, parseBuyer } from "@/lib/buyers";
 import { buttonSecondary, controlClass, Field, linkClass, Notice } from "@/components/ui";
 import { loginHref, useSession } from "@/lib/session";
 
@@ -115,6 +116,13 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
             </span>
           </label>
         )}
+
+        <Field label="Compro como">
+          <select className={controlClass} value={parseBuyer(params.get("comprador")) ?? ""} onChange={(e) => apply({ comprador: e.target.value })}>
+            <option value="">Por defecto</option>
+            {BUYER_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+          </select>
+        </Field>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
           {select("brand", "Marca", brands.map((item) => ({ value: item, label: brandLabel(item) })), "Todas")}

@@ -1,3 +1,4 @@
+import type { Buyer } from "@/lib/buyers";
 export type ListingStatus = "ACTIVE" | "STALE" | "REMOVED" | "SOLD";
 export type ListingStatusFilter = ListingStatus | "ALL";
 
@@ -51,6 +52,8 @@ export interface ListingListItem {
   margin: number | null;
   /** Margen menos IVA, puesta a punto, garantía y gastos de venta. */
   net_margin: number | null;
+  /** Perfil de comprador para el que están calculados `net_margin` y `roi`. */
+  buyer: Buyer;
   /** Margen neto sobre la compra más la importación. */
   roi: number | null;
   cross_border_score: number | null;
@@ -172,7 +175,10 @@ export interface MarketAnalysis {
   repair: { cost: number; damages: string[] };
   destinations: ImportDestination[];
   /** Gastos de revenderlo en España; null si no hay margen calculado. */
-  resale_costs?: { vat: number; preparation: number; warranty: number; selling: number; total: number } | null;
+  resale_costs?: {
+    vat: number; preparation: number; warranty: number; selling: number; total: number;
+    transfer_tax?: number; income_tax?: number; vat_refund?: number;
+  } | null;
   warnings: MarketWarning[];
   /** Lo que suben o bajan las fotos el valor frente a la mediana del modelo (0,05 = 5 %). */
   photo_effect?: number | null;
@@ -255,6 +261,7 @@ export interface ListingFilters {
   min_cross_border_margin?: number;
   min_net_margin?: number;
   only_opportunities?: boolean;
+  buyer?: Buyer;
   min_days_on_sale?: number;
   price_dropped?: boolean;
   sort_by?: string;
@@ -361,9 +368,10 @@ export async function fetchHistoricalListings(
 
 export async function fetchListingDetail(
   id: number,
+  buyer?: Buyer,
   signal?: AbortSignal
 ): Promise<ListingDetail> {
-  return getJson<ListingDetail>(`/api/v1/listings/${id}`, signal);
+  return getJson<ListingDetail>(`/api/v1/listings/${id}${buildQuery({ buyer })}`, signal);
 }
 
 export async function fetchVehicleDetail(
@@ -580,6 +588,10 @@ export interface OfferTerms {
   /** Impuesto de matriculación como fracción del precio de compra. */
   registration_tax_rate: number;
   vat_rate: number;
+  transfer_tax_rate: number;
+  income_tax_rate: number;
+  /** Perfil con el que se publican las oportunidades. */
+  buyer: Buyer;
   /** IVA del país de compra; null si el régimen del vendedor no cambia la cuenta. */
   origin_vat_rate: number | null;
   costs: Record<CostName, number>;

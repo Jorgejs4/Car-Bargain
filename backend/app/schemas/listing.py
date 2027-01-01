@@ -87,6 +87,8 @@ class ListingListItem(BaseModel):
     margin: float | None
     net_margin: float | None
     roi: float | None
+    # Perfil de comprador para el que están calculados `net_margin` y `roi`.
+    buyer: str | None = None
     cross_border_score: float | None
     estimated_import_cost: float | None
     total_cost_es: float | None

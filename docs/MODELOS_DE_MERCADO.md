@@ -77,11 +77,12 @@ aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
 `Listing.net_margin`:
 
     margen bruto = venta estimada en España - compra - importación
-    margen neto  = margen bruto - IVA de la reventa - puesta a punto - garantía - venta
+    margen neto  = margen bruto - impuestos del comprador - puesta a punto - garantía - venta
 
 - **Oportunidad**: margen neto de al menos `MIN_NET_MARGIN` (500 € por defecto) y nada
   sospechoso en el anuncio.
-- **IVA**: régimen de bienes usados (REBU, Ley 37/1992, arts. 135 a 139). El 21 % va incluido
+- **Impuestos**: dependen de quién compra (ver «Perfil de comprador»). Un profesional en
+  régimen de bienes usados (REBU, Ley 37/1992, arts. 135 a 139) lleva el 21 % incluido
   en la diferencia entre venta y compra; transporte y trámites no la reducen.
 - **Puesta a punto (250 €), reserva de garantía (350 €) y anuncios y cambio de titular
   (150 €)**: importes orientativos, sin medir. Hay que ajustarlos en `resale_costs.py` con
@@ -251,6 +252,13 @@ el portal quedan sin nota.
 - `POST /api/v1/valuation` usa el mismo motor que las oportunidades, cargando solo los
   comparables de esa marca y modelo. La generación, la carrocería, el motor y el acabado, que el
   usuario no mete, se toman de lo que tiene la mayoría de los coches parecidos.
-- **Régimen de IVA.** Las oportunidades publicadas suponen REBU. Si un vendedor extranjero factura
-  en régimen general, al revender no se puede aplicar (DGT V1919-23): la calculadora enseña los
-  tres casos. Los anuncios no dicen en cuál está cada vendedor.
+- **Perfil de comprador.** El margen neto depende de quién compra. Se calculan los tres y
+  `BUYER_PROFILE` (por defecto `particular`) decide cuál se publica; en la web se puede cambiar.
+  - `particular`: sin IVA al revender; ITP (4 %, cambia según la comunidad) si compra a un
+    particular e IRPF (19 %) sobre la ganancia. Revender de forma habitual es actividad
+    económica y obliga a darse de alta.
+  - `professional` (con NIF-IVA) y `professional_no_vat_id`: IVA en la reventa. Si el vendedor
+    extranjero es profesional se toma el peor entre REBU y régimen general (DGT V1919-23: si
+    factura en general no cabe REBU), porque los anuncios no dicen cuál usa.
+  - Sin confirmar en fuente oficial: que el ITP se aplique así a un coche comprado fuera
+    (preguntar a una gestoría) y el tipo del IRPF usado.

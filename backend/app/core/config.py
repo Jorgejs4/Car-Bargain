@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import field_validator, model_validator
@@ -64,6 +65,9 @@ class Settings(BaseSettings):
     # el trabajo ni el riesgo de equivocarse en el precio.
     # Si cambia, cambiar también el texto de «Solo oportunidades» en `FilterForm.tsx`.
     min_net_margin: float = 500.0
+    # Perfil con el que se calculan las oportunidades publicadas y los avisos; la web deja
+    # elegir otro (`engines/resale_costs.py`).
+    buyer_profile: Literal["particular", "professional", "professional_no_vat_id"] = "particular"
 
     # Clave compartida de los endpoints internos POST /internal/* (no públicos).
     internal_api_key: str = "dev-internal-key-change-me"

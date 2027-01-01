@@ -28,7 +28,7 @@ export function ResaleMargin({ listing }: { listing: ListingListItem }) {
           parts={[
             { label: "Compra", value: price, kind: "price" },
             { label: "Importación", value: importCost ?? 0, kind: "cost" },
-            { label: "IVA y gastos de reventa", value: margin - net, kind: "resale" },
+            { label: "Impuestos y gastos de reventa", value: margin - net, kind: "resale" },
             { label: "Margen neto", value: net, kind: "margin" },
           ]}
         />
@@ -38,7 +38,7 @@ export function ResaleMargin({ listing }: { listing: ListingListItem }) {
         <Row label="Compra" value={-price} swatch="bg-chart-price" />
         {importCost != null && <Row label="Importación" value={-importCost} swatch="bg-chart-cost" />}
         {known && <Row label="Margen bruto" value={margin} />}
-        {known && <Row label="IVA y gastos de reventa" value={net - margin} swatch="bg-chart-cost/50" />}
+        {known && <Row label="Impuestos y gastos de reventa" value={net - margin} swatch="bg-chart-cost/50" />}
       </dl>
     </div>
   );

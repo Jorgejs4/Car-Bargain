@@ -79,6 +79,23 @@ _SORT_COLUMNS = {
 }
 
 
+def _net_margin(buyer: str | None):
+    """Margen neto para un perfil de comprador; el del perfil configurado ya es columna."""
+    if not buyer or buyer == settings.buyer_profile:
+        return Listing.net_margin
+    return cast(Listing.market_analysis["profiles"][buyer]["net_margin"].astext, Float)
+
+
+def _for_buyer(listing: Listing, buyer: str | None) -> dict:
+    """Margen, rentabilidad y gastos del anuncio para quien lo mira."""
+    if not buyer or buyer == settings.buyer_profile:
+        return {"net_margin": listing.net_margin, "roi": listing.roi}
+    chosen = ((listing.market_analysis or {}).get("profiles") or {}).get(buyer) or {}
+    net = chosen.get("net_margin")
+    invested = (listing.predicted_price_es or 0) - (listing.margin or 0)
+    return {"net_margin": net, "roi": net / invested if net is not None and invested > 0 else None}
+
+
 def latest_snapshots():
     """Último snapshot por listing (DISTINCT ON listing_id, ordenado por scraped_at desc)."""
     return (
@@ -122,6 +139,7 @@ def build_conditions(
     min_margin=None,
     min_net_margin=None,
     only_opportunities=False,
+    buyer=None,
     min_days_on_sale=None,
     price_dropped=False,
 ):
@@ -209,9 +227,9 @@ def build_conditions(
     if min_margin is not None:
         conditions.append(Listing.margin >= min_margin)
     if min_net_margin is not None:
-        conditions.append(Listing.net_margin >= min_net_margin)
+        conditions.append(_net_margin(buyer) >= min_net_margin)
     if only_opportunities:
-        conditions.append(Listing.net_margin >= settings.min_net_margin)
+        conditions.append(_net_margin(buyer) >= settings.min_net_margin)
     if min_days_on_sale is not None:
         conditions.append(
             _on_sale_until() - _on_sale_since()
@@ -244,6 +262,7 @@ def _item(
     image_urls,
     financed_price,
     own: dict,
+    buyer: str | None = None,
 ) -> dict:
     """Monta una fila de lista a partir del listing, su vehículo y su último snapshot."""
     comparison_count = _comparables(listing)
@@ -295,8 +314,8 @@ def _item(
         "predicted_price_es": listing.predicted_price_es,
         "cross_border_margin": listing.cross_border_margin,
         "margin": listing.margin,
-        "net_margin": listing.net_margin,
-        "roi": listing.roi,
+        **_for_buyer(listing, buyer),
+        "buyer": buyer or settings.buyer_profile,
         "cross_border_score": listing.cross_border_score,
         "estimated_import_cost": listing.estimated_import_cost,
         "total_cost_es": listing.total_cost_es,
@@ -327,7 +346,11 @@ def list_listings(
     # Primero se eligen los anuncios de la página, solo con su identificador, y después se
     # leen sus datos: ordenar todos los activos con sus análisis y fotos tardaba medio segundo.
     latest = latest_snapshots()
-    sort_col = _SORT_COLUMNS.get(sort_by, _SORT_COLUMNS["last_seen"])(latest)
+    buyer = filters.get("buyer")
+    if sort_by == "net_margin":
+        sort_col = _net_margin(buyer)
+    else:
+        sort_col = _SORT_COLUMNS.get(sort_by, _SORT_COLUMNS["last_seen"])(latest)
     matches = (
         # El total viaja con las filas: la base está en otro continente y cada consulta
         # suelta cuesta unos 90 ms.
@@ -393,13 +416,14 @@ def list_listings(
             image_urls=row.image_urls,
             financed_price=row.financed_price,
             own=row._mapping,
+            buyer=buyer,
         )
         for row in rows
     ]
     return items, int(total)
 
 
-def get_listing_detail(session: Session, listing_id: int) -> dict | None:
+def get_listing_detail(session: Session, listing_id: int, buyer: str | None = None) -> dict | None:
     """Detalle completo de un listing o `None` si no existe."""
     listing = session.scalar(
         select(Listing)
@@ -431,6 +455,7 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
         image_urls=session.scalar(select(latest_photos(listing_id))),
         financed_price=raw_data.get("financed_price"),
         own=own,
+        buyer=buyer,
     )
     data["vehicle"] = (
         VehicleRead.model_validate(listing.vehicle).model_dump() | own if listing.vehicle else None
@@ -454,7 +479,9 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
         if is_warning(p.label)
     ]
 
-    data["market_analysis"] = listing.market_analysis
+    data["market_analysis"] = analysis = listing.market_analysis
+    if buyer and analysis and (chosen := (analysis.get("profiles") or {}).get(buyer)):
+        data["market_analysis"] = analysis | {"resale_costs": chosen["resale_costs"]}
     if listing.country and not listing.is_historical:
         data["offer"] = offer_terms(
             sale_price=listing.predicted_price_es,

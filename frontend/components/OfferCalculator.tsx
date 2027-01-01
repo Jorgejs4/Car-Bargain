@@ -2,6 +2,7 @@
 
 import { useState, useSyncExternalStore } from "react";
 import type { CostName, OfferTerms } from "@/lib/api";
+import { BUYERS, type Buyer } from "@/lib/buyers";
 import { fmtMoney } from "@/lib/format";
 import { controlClass, Field, linkClass, Notice } from "@/components/ui";
 
@@ -38,19 +39,19 @@ function parseStored(raw: string): Record<string, string> {
   }
 }
 
+const percent = (ratio: number) => `${(ratio * 100).toLocaleString("es-ES", { maximumFractionDigits: 2 })} %`;
+
 const toNumber = (text: string): number | null => {
   const value = Number(text.replace(",", "."));
   return text.trim() !== "" && Number.isFinite(value) && value >= 0 ? value : null;
 };
 
-// Cómo vende quien vende: cambia el IVA de la reventa. Con un vendedor extranjero que
-// factura en régimen general no se puede aplicar el de bienes usados (DGT V1919-23).
-const REGIMES = {
-  rebu: "Particular, o empresa que vende en régimen de margen",
-  net: "Empresa en régimen general y compro sin su IVA (tengo NIF-IVA)",
-  gross: "Empresa en régimen general y pago su IVA",
-};
+// Un vendedor profesional extranjero puede facturar de dos formas. En régimen general no
+// se puede aplicar el IVA de bienes usados al revender (DGT V1919-23).
+const REGIMES = { margin: "En régimen de margen", general: "En régimen general" };
 type Regime = keyof typeof REGIMES;
+const SELLERS = { dealer: "Un profesional", private: "Un particular" };
+type Seller = keyof typeof SELLERS;
 
 /** Cuánto se puede pagar para ganar lo que se quiere, con los gastos de cada uno. */
 export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
@@ -61,10 +62,18 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
   const stored = parseStored(useSyncExternalStore(subscribe, () => localStorage.getItem(STORAGE_KEY) ?? "{}", () => "{}"));
   const [saleText, setSale] = useState<string | null>(null);
   const [profitText, setProfit] = useState<string | null>(null);
-  const [regime, setRegime] = useState<Regime>("rebu");
+  const [buyerChoice, setBuyer] = useState<Buyer | null>(null);
+  const [sellerChoice, setSeller] = useState<Seller | null>(null);
+  const [regimeChoice, setRegime] = useState<Regime | null>(null);
+
+  const buyer = buyerChoice ?? terms.buyer;
+  const seller = sellerChoice ?? (privateSeller ? "private" : "dealer");
+  const particular = buyer === "particular";
 
   const imported = terms.country !== "ES";
-  const names = COST_NAMES.filter((name) => imported || !IMPORT_COSTS.includes(name));
+  const names = COST_NAMES.filter(
+    (name) => (imported || !IMPORT_COSTS.includes(name)) && !(particular && name === "warranty"),
+  );
   const keyOf = (name: CostName) => (name === "transport" ? `transport:${terms.country}` : name);
   const costText = (name: CostName) => stored[keyOf(name)] ?? String(terms.costs[name]);
 
@@ -79,25 +88,49 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
   const fixed = costs.every((cost) => cost != null) ? costs.reduce<number>((sum, cost) => sum + (cost ?? 0), 0) : null;
 
   const vat = terms.vat_rate / (1 + terms.vat_rate);
+  const originVat = !particular && seller === "dealer" ? terms.origin_vat_rate : null;
+  const transfer = particular && seller === "private" ? terms.transfer_tax_rate : 0;
   const tax = terms.registration_tax_rate;
-  const originVat = privateSeller ? null : terms.origin_vat_rate;
-  const chosen: Regime = originVat == null ? "rebu" : regime;
-  // Lo que se paga por cada euro anunciado.
-  const paid = (r: Regime) => (r === "net" ? 1 / (1 + originVat!) : 1);
-  // Bienes usados: IVA solo sobre la diferencia, si la hay. Régimen general: sobre toda la venta.
-  const vatDue = (r: Regime, price: number) => (r === "rebu" ? Math.max(sale! - price, 0) : sale!) * vat;
-  const netFor = (r: Regime, price: number) => sale! - price * paid(r) * (1 + tax) - fixed! - vatDue(r, price);
+  const income = terms.income_tax_rate;
+  // La preparación no se resta de la ganancia en el IRPF.
+  const preparation = toNumber(costText("preparation")) ?? 0;
+  // Lo que se paga por cada euro anunciado: con NIF-IVA, sin el IVA de origen.
+  const paid = (r: Regime) => (r === "general" && buyer === "professional" ? 1 / (1 + originVat!) : 1);
+
+  function netFor(r: Regime, price: number): number {
+    const spent = price * paid(r) * (1 + tax + transfer) + fixed!;
+    const gross = sale! - spent;
+    if (particular) return gross - Math.max(gross + preparation, 0) * income;
+    return gross - (r === "margin" ? Math.max(sale! - price, 0) : sale!) * vat;
+  }
+
   /** Precio anunciado más alto que deja la ganancia pedida. */
-  const maxFor = (r: Regime): number | null => {
+  function maxFor(r: Regime): number | null {
     if (sale == null || profit == null || fixed == null) return null;
-    const room = sale * (1 - vat) - fixed - profit;
-    if (r !== "rebu") return Math.floor(room / (paid(r) * (1 + tax)));
-    const max = room / (1 + tax - vat);
+    const unit = paid(r) * (1 + tax + transfer);
+    if (particular) {
+      // Ganancia antes de IRPF que hace falta para quedarse con `profit`.
+      const taxed = (profit + preparation * income) / (1 - income);
+      return Math.floor((sale - fixed - (taxed + preparation > 0 ? taxed : profit)) / unit);
+    }
+    if (r === "general") return Math.floor((sale * (1 - vat) - fixed - profit) / unit);
+    const max = (sale * (1 - vat) - fixed - profit) / (1 + tax - vat);
     return Math.floor(max > sale ? (sale - fixed - profit) / (1 + tax) : max);
-  };
-  const max = maxFor(chosen);
+  }
+
+  // Sin saber cómo factura, se supone lo que menos deja pagar.
+  const worst: Regime = originVat != null && maxFor("general")! < maxFor("margin")! ? "general" : "margin";
+  const regime = originVat == null ? "margin" : (regimeChoice ?? worst);
+  const max = maxFor(regime);
 
   const edited = saleText != null || profitText != null || Object.keys(stored).length > 0;
+  const choice = <T extends string>(label: string, value: T, options: Record<T, string>, onChange: (value: T) => void) => (
+    <Field label={label}>
+      <select className={controlClass} value={value} onChange={(event) => onChange(event.target.value as T)}>
+        {Object.entries<string>(options).map(([option, text]) => <option key={option} value={option}>{text}</option>)}
+      </select>
+    </Field>
+  );
   const input = (label: string, value: string, onChange: (value: string) => void, placeholder?: string) => (
     <Field key={label} label={label}>
       <input
@@ -123,13 +156,11 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
         <p className="text-sm text-muted">No hay coches comparables suficientes para dar un precio de venta fiable. Pon el que esperes tú.</p>
       )}
 
-      {originVat != null && (
-        <Field label="Cómo te lo venden">
-          <select className={controlClass} value={regime} onChange={(event) => setRegime(event.target.value as Regime)}>
-            {Object.entries(REGIMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </Field>
-      )}
+      <div className="grid gap-4 sm:grid-cols-2">
+        {choice("Compro como", buyer, BUYERS, setBuyer)}
+        {choice("Me lo vende", seller, SELLERS, setSeller)}
+        {originVat != null && choice("Cómo factura", regime, REGIMES, setRegime)}
+      </div>
 
       <div aria-live="polite">
         {max == null ? (
@@ -144,7 +175,7 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
               <p className={`mt-1 font-medium ${askingPrice <= max ? "text-save" : "text-bad"}`}>
                 Piden {fmtMoney(askingPrice)}:{" "}
                 {askingPrice <= max ? `te sobran ${fmtMoney(max - askingPrice)}` : `tendrían que bajar ${fmtMoney(askingPrice - max)}`}
-                . A ese precio {netFor(chosen, askingPrice) >= 0 ? "ganarías" : "perderías"} {fmtMoney(Math.abs(netFor(chosen, askingPrice)))}.
+                . A ese precio {netFor(regime, askingPrice) >= 0 ? "ganarías" : "perderías"} {fmtMoney(Math.abs(netFor(regime, askingPrice)))}.
               </p>
             )}
           </>
@@ -152,17 +183,10 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
       </div>
 
       {originVat != null && max != null && (
-        <div className="text-sm">
-          <p className="mb-1 font-medium">Pregunta al vendedor cómo factura: el máximo cambia</p>
-          <ul className="space-y-1">
-            {(Object.keys(REGIMES) as Regime[]).map((r) => (
-              <li key={r} className="flex justify-between gap-4">
-                <span className={r === chosen ? "font-semibold" : "text-muted"}>{REGIMES[r]}</span>
-                <span className="shrink-0 font-semibold tabular-nums">{fmtMoney(Math.max(maxFor(r)!, 0))}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
+        <p className="text-sm">
+          Pregunta al vendedor cómo factura.{" "}
+          {(Object.keys(REGIMES) as Regime[]).map((r) => `${REGIMES[r]}: hasta ${fmtMoney(Math.max(maxFor(r)!, 0))}`).join(". ")}.
+        </p>
       )}
 
       <details className="text-sm">
@@ -172,12 +196,13 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
         </div>
       </details>
       <p className="text-sm text-muted">
-        Descuenta el IVA {chosen === "rebu" ? "de la diferencia entre venta y compra" : "de toda la venta"}
-        {tax > 0 && ` y el impuesto de matriculación (${(tax * 100).toLocaleString("es-ES", { maximumFractionDigits: 2 })} % de la compra)`}
-        . Los gastos de partida son orientativos.
+        {particular
+          ? `Como particular no repercutes IVA: se descuenta el ${percent(income)} de IRPF sobre la ganancia${transfer > 0 ? ` y el ${percent(transfer)} de ITP por comprar a un particular (cambia según tu comunidad)` : ""}. Si revendes de forma habitual es una actividad económica y tienes que darte de alta.`
+          : `Descuenta el IVA ${regime === "margin" ? "de la diferencia entre venta y compra" : "de toda la venta"}, antes del impuesto sobre tus beneficios.`}
+        {tax > 0 && ` Incluye el impuesto de matriculación (${percent(tax)} de la compra).`} Los gastos de partida son orientativos.
       </p>
       {edited && (
-        <button type="button" className={`text-sm ${linkClass}`} onClick={() => { setSale(null); setProfit(null); setRegime("rebu"); save({}); }}>
+        <button type="button" className={`text-sm ${linkClass}`} onClick={() => { setSale(null); setProfit(null); setBuyer(null); setSeller(null); setRegime(null); save({}); }}>
           Volver a los valores de partida
         </button>
       )}

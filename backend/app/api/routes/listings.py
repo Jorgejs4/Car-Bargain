@@ -7,6 +7,7 @@ datos live con históricos.
 import math
 from datetime import datetime, timezone
 from decimal import Decimal
+from typing import Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
@@ -17,6 +18,8 @@ from app.models import Listing, ListingEvent, ListingEventType, ListingStatus
 from app.schemas import ListingDetail, ListingListItem
 from app.schemas.pagination import Page
 from app.services import listings_query
+
+Buyer = Literal["particular", "professional", "professional_no_vat_id"]
 
 router = APIRouter(prefix="/api/v1/listings", tags=["listings"])
 
@@ -47,6 +50,7 @@ def listing_filters(
     only_opportunities: bool = Query(
         False, description="Solo coches cuyo margen neto llega al mínimo configurado"
     ),
+    buyer: Buyer | None = Query(None, description="Perfil de comprador con el que calcular el margen neto"),
     min_days_on_sale: int | None = Query(None, ge=0, description="Días mínimos a la venta"),
     price_dropped: bool = Query(False, description="Solo anuncios que han bajado de precio"),
     is_historical: bool | None = Query(None, description="Solo históricos (Wayback) o solo live; por defecto se filtran históricos en ACTIVE"),
@@ -78,6 +82,7 @@ def listing_filters(
         "min_margin": min_margin,
         "min_net_margin": min_net_margin,
         "only_opportunities": only_opportunities,
+        "buyer": buyer,
         "min_days_on_sale": min_days_on_sale,
         "price_dropped": price_dropped,
         "is_historical": is_historical,
@@ -150,8 +155,10 @@ def historical_listings(
 
 
 @router.get("/{listing_id}", response_model=ListingDetail, summary="Detalle de un listing")
-def get_listing(listing_id: int, db: Session = Depends(get_read_db)) -> ListingDetail:
-    detail = listings_query.get_listing_detail(db, listing_id)
+def get_listing(
+    listing_id: int, buyer: Buyer | None = Query(None), db: Session = Depends(get_read_db)
+) -> ListingDetail:
+    detail = listings_query.get_listing_detail(db, listing_id, buyer)
     if detail is None:
         raise HTTPException(status_code=404, detail="Listing no encontrado")
     return ListingDetail.model_validate(detail)

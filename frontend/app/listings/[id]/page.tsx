@@ -17,6 +17,7 @@ import { FavoriteButton } from "@/components/FavoriteButton";
 import { ImageCarousel } from "@/components/ImageCarousel";
 import { ListingPrice } from "@/components/ListingPrice";
 import { OfferCalculator } from "@/components/OfferCalculator";
+import { BUYERS, parseBuyer, type Buyer } from "@/lib/buyers";
 import { Plate } from "@/components/Plate";
 import { PriceChart } from "@/components/PriceChart";
 import { buttonPrimary, DataList, DataRow, linkClass, Notice, Page, Panel, Tag } from "@/components/ui";
@@ -41,25 +42,25 @@ import { VehicleSpecs } from "@/components/VehicleSpecs";
 export const dynamic = "force-dynamic";
 
 // `generateMetadata` y la página comparten una sola petición.
-const loadListing = cache(async (id: string): Promise<ListingDetail> => {
+const loadListing = cache(async (id: string, buyer?: Buyer): Promise<ListingDetail> => {
   if (!/^\d+$/.test(id)) notFound();
   try {
-    return await fetchListingDetail(Number(id));
+    return await fetchListingDetail(Number(id), buyer);
   } catch (error) {
     if (error instanceof Error && error.message.includes("API 404")) notFound();
     throw error;
   }
 });
 
-type Props = { params: Promise<{ id: string }> };
+type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ comprador?: string }> };
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
-  const listing = await loadListing((await params).id);
+export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
+  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador));
   return { title: `${carName(listing)}, ${fmtMoney(listing.price, listing.currency)}` };
 }
 
-export default async function ListingPage({ params }: Props) {
-  const listing = await loadListing((await params).id);
+export default async function ListingPage({ params, searchParams }: Props) {
+  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador));
   return (
     <Page>
       <p><Link href="/" className={linkClass}>Volver a oportunidades</Link></p>
@@ -69,7 +70,12 @@ export default async function ListingPage({ params }: Props) {
       </div>
       {listing.offer && (
         <Panel title="Precio máximo de compra">
-          <OfferCalculator key={listing.id} terms={listing.offer} askingPrice={listing.price} privateSeller={listing.seller_type === "private"} />
+          <OfferCalculator
+            key={`${listing.id}-${listing.buyer}`}
+            terms={{ ...listing.offer, buyer: listing.buyer }}
+            askingPrice={listing.price}
+            privateSeller={listing.seller_type === "private"}
+          />
         </Panel>
       )}
       {!listing.is_historical && <MarketSections listing={listing} />}
@@ -247,13 +253,16 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
             <summary className={linkClass}>Desglose de los gastos de reventa en España</summary>
             <div className="mt-2">
               <DataList>
-                <DataRow label="IVA sobre la diferencia entre venta y compra">{fmtMoney(analysis.resale_costs.vat)}</DataRow>
+                <DataRow label="IVA de la reventa">{fmtMoney(analysis.resale_costs.vat)}</DataRow>
+                {!!analysis.resale_costs.vat_refund && <DataRow label="IVA de origen que no pagas">−{fmtMoney(analysis.resale_costs.vat_refund)}</DataRow>}
+                {!!analysis.resale_costs.transfer_tax && <DataRow label="ITP de la compra a un particular">{fmtMoney(analysis.resale_costs.transfer_tax)}</DataRow>}
+                {!!analysis.resale_costs.income_tax && <DataRow label="IRPF de la ganancia">{fmtMoney(analysis.resale_costs.income_tax)}</DataRow>}
                 <DataRow label="Puesta a punto">{fmtMoney(analysis.resale_costs.preparation)}</DataRow>
                 <DataRow label="Reserva para la garantía">{fmtMoney(analysis.resale_costs.warranty)}</DataRow>
                 <DataRow label="Anuncios y cambio de titular">{fmtMoney(analysis.resale_costs.selling)}</DataRow>
                 <DataRow label="Total de reventa">{fmtMoney(analysis.resale_costs.total)}</DataRow>
               </DataList>
-              <p className="mt-2 text-muted">Salvo el IVA, son importes orientativos.</p>
+              <p className="mt-2 text-muted">Calculado para: {BUYERS[listing.buyer]}. Los gastos son orientativos.</p>
             </div>
           </details>
         )}

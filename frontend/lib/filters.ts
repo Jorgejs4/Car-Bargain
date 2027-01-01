@@ -1,4 +1,5 @@
 import type { ListingFilters } from "@/lib/api";
+import { parseBuyer } from "@/lib/buyers";
 
 export type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -40,6 +41,7 @@ export function parseFilters(params: SearchParams, defaultSort: string): Listing
     // En la dirección se llama `min_margin`, como en las búsquedas ya guardadas.
     min_net_margin: num(params.min_margin),
     min_days_on_sale: whole(params.min_days_on_sale),
+    buyer: parseBuyer(params.comprador),
     price_dropped: params.price_dropped === "true" ? true : undefined,
     needs_review: params.needs_review === "true" ? true : undefined,
     sort_by,

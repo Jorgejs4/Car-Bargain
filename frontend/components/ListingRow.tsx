@@ -47,7 +47,7 @@ export function ListingRow({ listing }: { listing: ListingListItem }) {
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-2xl leading-tight font-semibold">
               {/* El enlace cubre toda la fila; el botón de favorito queda por encima. */}
-              <Link href={`/listings/${listing.id}`} className="after:absolute after:inset-0 after:rounded-lg">
+              <Link href={`/listings/${listing.id}?comprador=${listing.buyer}`} className="after:absolute after:inset-0 after:rounded-lg">
                 {name}
               </Link>
             </h2>

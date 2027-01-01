@@ -38,7 +38,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<Sea
     <ListingsLayout
       mode="home"
       title="Coches para revender en España"
-      intro="Anuncios activos de España y del resto de Europa. El margen neto es la venta estimada en España menos la compra, la importación, el IVA y los gastos de revenderlo."
+      intro="Anuncios activos de España y del resto de Europa. El margen neto es la venta estimada en España menos la compra, la importación, los impuestos de quien compra y los gastos de revenderlo."
     >
       <div className="min-w-0 space-y-4">
         <nav aria-label="Dónde comprar" className="flex gap-1">
