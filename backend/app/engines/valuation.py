@@ -428,6 +428,10 @@ class MarketModels:
         """Anuncios que sirven de comparables para un modelo."""
         return self._pool.get((brand, model), [])
 
+    def row(self, brand: str, model: str, listing_id: int) -> MarketRow | None:
+        """Un anuncio valorable, esté o no entre los comparables."""
+        return next((r for r in self._rows.get((brand, model), []) if r.listing_id == listing_id), None)
+
     def photo_effect(self, row: MarketRow) -> float | None:
         """Cuánto suben o bajan las fotos el valor frente a la mediana de su modelo."""
         learned = self._learned_prices(row)
@@ -449,9 +453,9 @@ class MarketModels:
             self._learned = key, _LearnedPrices(self._rows[key], pool, self.duplicates)
         return self._learned[1]
 
-    def _value(self, row: MarketRow, pool: list[MarketRow], *, per_country: bool) -> Valuation | None:
-        if not row.year:
-            return None
+    def _selected(self, row: MarketRow, pool: list[MarketRow]) -> tuple[bool, list[MarketRow], list[MarketRow]]:
+        """Con qué coches de `pool` se compara uno a uno: si son muy parecidos, los
+        elegidos y los muy parecidos que hay."""
         close = [other for other in pool if _is_comparable(row, other, strict=True)]
         wide = close
         if len(close) < MIN_SALE_COMPARABLES:
@@ -460,6 +464,12 @@ class MarketModels:
         # salvo que con estos se llegue a los necesarios para hablar de venta.
         use_wide = len(wide) >= MIN_SALE_COMPARABLES or len(close) < MIN_COMPARABLES
         strict, comps = (wide is close, wide) if use_wide else (True, close)
+        return strict, comps, close
+
+    def _value(self, row: MarketRow, pool: list[MarketRow], *, per_country: bool) -> Valuation | None:
+        if not row.year:
+            return None
+        strict, comps, close = self._selected(row, pool)
         if len(comps) >= MIN_COMPARABLES:
             by_country = Counter(other.country for other in comps)
             version_weights = self._version_weights[row.brand, row.model](row, comps)
@@ -488,6 +498,36 @@ class MarketModels:
                 sale_value=_weighted_quantile(prices, _SALE_QUANTILE) if can_sell else None,
             )
         return None
+
+    def comparables(self, row: MarketRow) -> tuple[bool, dict[str, list[MarketRow]]]:
+        """Los coches que respaldan el valor de `row` en cada país, los más parecidos primero.
+
+        Son los mismos que cuenta el análisis. El primer dato dice si el precio se ha
+        aprendido de todo el modelo: entonces estos son los parecidos, no los únicos.
+        """
+        key = row.brand, row.model
+        pool = self.pool(*key)
+        if row.has_problem or not row.year or not pool:
+            return False, {}
+        by_country: dict[str, list[MarketRow]] = defaultdict(list)
+        for other in pool:
+            by_country[other.country].append(other)
+        learned = len(pool) >= MIN_CARS
+        if learned:
+            own_ad = self.duplicates.get(row.listing_id, row.listing_id)
+            found = {
+                country: [o for o in cars if o.listing_id != own_ad and _is_similar(row, o, strict=False)]
+                for country, cars in by_country.items()
+            }
+        else:
+            found = {country: self._selected(row, cars)[1] for country, cars in by_country.items()}
+        weights = self._version_weights[key]
+        for country, cars in found.items():
+            ranked = zip(cars, weights(row, cars), strict=True)
+            found[country] = [
+                o for o, _ in sorted(ranked, key=lambda p: (-_similarity(row, p[0]) * p[1], p[0].listing_id))
+            ]
+        return learned, {country: cars for country, cars in found.items() if cars}
 
     def local(self, row: MarketRow) -> dict[str, Valuation]:
         """Valor del coche en cada país que tenga comparables suficientes."""

@@ -374,6 +374,25 @@ export async function fetchListingDetail(
   return getJson<ListingDetail>(`/api/v1/listings/${id}${buildQuery({ buyer })}`, signal);
 }
 
+export interface ComparableCar {
+  id: number;
+  year: number;
+  mileage: number | null;
+  version: string | null;
+  price: number;
+  seller_type: string | null;
+}
+
+export interface Comparables {
+  /** El precio se aprende de todo el modelo, no solo de los coches que se listan. */
+  learned: boolean;
+  markets: Record<string, { total: number; cars: ComparableCar[] }>;
+}
+
+export async function fetchComparables(id: number): Promise<Comparables> {
+  return getJson<Comparables>(`/api/v1/listings/${id}/comparables`);
+}
+
 export async function fetchVehicleDetail(
   id: number,
   signal?: AbortSignal
