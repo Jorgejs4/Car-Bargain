@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, selectinload
 from app.core.config import settings
 from app.engines.offer import offer_terms
 from app.engines.resale_costs import estimate_resale
+from app.engines.valuation import IMPOSSIBLE_PRICE
 from app.models import Listing, ListingSnapshot, ListingStatus, Vehicle
 from app.schemas.listing_event import ListingEventRead
 from app.schemas.listing_snapshot import ListingSnapshotRead
@@ -47,6 +48,11 @@ def own_field(raw_data, name: str):
 
 
 _MAX_DAYS_ON_SALE = 36_500  # un número mayor desbordaría la fecha
+
+
+def price_is_possible():
+    """Fuera de la web lo que el motor ha marcado como precio imposible."""
+    return func.coalesce(Listing.market_analysis["excluded"].astext, "") != IMPOSSIBLE_PRICE
 
 
 def _on_sale_since():
@@ -172,7 +178,7 @@ def build_conditions(
     min_days_on_sale=None,
     price_dropped=False,
 ):
-    conditions = []
+    conditions = [price_is_possible()]
     if vehicle_id is not None:
         conditions.append(Listing.vehicle_id == vehicle_id)
     if brand:
@@ -483,7 +489,7 @@ def get_listing_detail(
         )
         .where(Listing.id == listing_id)
     )
-    if listing is None:
+    if listing is None or (listing.market_analysis or {}).get("excluded") == IMPOSSIBLE_PRICE:
         return None
 
     latest = max(listing.snapshots, key=lambda s: (s.scraped_at, s.id), default=None)
@@ -644,7 +650,10 @@ def vehicle_history(session: Session, vehicle_id: int) -> list[dict] | None:
         return None
 
     entries = []
-    for listing in sorted(vehicle.listings, key=lambda l: l.first_seen_at):
+    shown = session.scalars(
+        select(Listing).where(Listing.vehicle_id == vehicle_id, price_is_possible())
+    )
+    for listing in sorted(shown, key=lambda l: l.first_seen_at):
         snapshots = session.scalars(
             select(ListingSnapshot)
             .where(ListingSnapshot.listing_id == listing.id)
@@ -690,6 +699,7 @@ def vehicle_market(session: Session, vehicle_id: int) -> dict | None:
             Listing.vehicle_id == vehicle_id,
             Listing.status == ListingStatus.ACTIVE,
             latest.c.price.is_not(None),
+            price_is_possible(),
         )
     ).all()
 
@@ -739,6 +749,7 @@ def list_brands(session: Session, *, q: str | None = None) -> list[str]:
         .where(
             Listing.status == ListingStatus.ACTIVE,
             Listing.is_historical.is_(False),
+            price_is_possible(),
         )
         .distinct()
         .order_by(Vehicle.brand.asc())
@@ -767,6 +778,7 @@ def list_models(session: Session, *, brand: str) -> list[str]:
                 _same_brand(brand),
                 Listing.status == ListingStatus.ACTIVE,
                 Listing.is_historical.is_(False),
+                price_is_possible(),
                 Vehicle.model.is_not(None),
             )
             .distinct()
@@ -785,6 +797,7 @@ def list_variants(session: Session, *, brand: str, model: str) -> list[str]:
             func.lower(Vehicle.model) == model.lower(),
             Listing.status == ListingStatus.ACTIVE,
             Listing.is_historical.is_(False),
+            price_is_possible(),
             Vehicle.variant.is_not(None),
             Vehicle.variant != "",
         )

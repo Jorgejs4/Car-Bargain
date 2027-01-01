@@ -22,6 +22,11 @@ from app.engines.valuation import (
     score_all,
 )
 from app.models import Listing
+from app.services.listings_query import (
+    get_listing_detail,
+    list_listings,
+    vehicle_market,
+)
 from app.services.reanalysis import reanalyze_stored_text
 
 from tests import helpers
@@ -644,3 +649,37 @@ def test_seller_fees_lower_the_margins() -> None:
     assert charged["total_cost_es"] == free["total_cost_es"] + 500
     assert charged["cross_border_margin"] == free["cross_border_margin"] - 500
     assert charged["net_margin"] < free["net_margin"]
+
+
+def test_impossible_prices_are_neither_valued_nor_comparables() -> None:
+    market = _market("ES", 18_000, 10, n=10)
+    filler = _row(1, "ES", 999_999, km=None)
+    instalment = _row(2, "ES", 300, km=None)
+    old = _row(3, "ES", 900, year=2001, km=None)  # barato, pero no hay con qué comparar su año
+    dear = _row(4, "ES", 150_000, km=None)  # caro de verdad: menos de diez veces su modelo
+    wreck = _row(5, "ES", 300, km=None, has_problem=True)
+    models = MarketModels([*market, filler, instalment, old, dear, wreck])
+
+    assert models.impossible == {1, 2}
+    assert not {1, 2} & {row.listing_id for row in models.pool("BMW", "320")}
+    assert analyze(filler, models)["excluded"] == "impossible_price"
+    assert analyze(filler, models)["markets"] == {}
+
+
+def test_few_ads_do_not_make_a_price_impossible() -> None:
+    assert not MarketModels([*_market("ES", 18_000, 10), _row(1, "ES", 999_999)]).impossible
+
+
+def test_impossible_prices_are_not_shown(db_session) -> None:
+    for i, price in enumerate([18_000] * 9 + [999_999]):
+        vehicle = helpers.make_vehicle(db_session, model="320")
+        listing = helpers.make_listing(db_session, vehicle=vehicle, country="ES", text_signals=CLEAN)
+        helpers.make_snapshot(db_session, listing, price=price, mileage=50_000 + i * 1_000)
+
+    assert score_all(db_session)["impossible_prices"] == 1
+
+    items, total = list_listings(db_session)
+    assert total == 9
+    assert max(item["price"] for item in items) == 18_000
+    assert get_listing_detail(db_session, listing.id) is None
+    assert vehicle_market(db_session, listing.vehicle_id)["count"] == 0

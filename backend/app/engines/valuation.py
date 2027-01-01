@@ -115,6 +115,9 @@ _MIN_REAL_PRICE = 800.0
 _SUSPICIOUS_RATIO = 0.65
 # Y uno muchas veces mayor que el del modelo es de relleno ("999.999 €"): no es comparable.
 _MAX_PRICE_RATIO = 10
+# Con menos anuncios, la mediana no basta para llamar imposible a un precio.
+_MIN_PRICE_REFERENCES = 8
+IMPOSSIBLE_PRICE = "impossible_price"
 # Con menos km un coche cuenta como nuevo a efectos de IVA intracomunitario y
 # el impuesto se paga en destino: el margen calculado aquí no sería válido.
 _NEW_VEHICLE_MAX_KM = 6000
@@ -254,6 +257,39 @@ def find_duplicates(rows: list[MarketRow]) -> dict[int, int]:
             else:
                 duplicates[row.listing_id] = same.listing_id
     return duplicates
+
+
+def _medians(rows: list[MarketRow], key) -> dict:
+    """Precio mediano de cada grupo con anuncios suficientes."""
+    prices: dict = defaultdict(list)
+    for row in rows:
+        if row.year and row.price >= _MIN_REAL_PRICE and not (row.has_problem or row.auction):
+            prices[key(row)].append(row.price)
+    return {k: median(v) for k, v in prices.items() if len(v) >= _MIN_PRICE_REFERENCES}
+
+
+def find_impossible_prices(rows: list[MarketRow]) -> set[int]:
+    """Precios que no pueden ser el de venta: de relleno ("999.999 €") o una cuota.
+
+    Por arriba se compara con el modelo entero. Por abajo, solo con los de su mismo año:
+    un coche viejo vale una fracción de su modelo sin que el precio sea falso.
+    """
+    models = _medians(rows, lambda row: (row.brand, row.model))
+    years = _medians(rows, lambda row: (row.brand, row.model, row.year))
+    impossible = set()
+    for row in rows:
+        model = models.get((row.brand, row.model))
+        year = years.get((row.brand, row.model, row.year))
+        too_high = model is not None and row.price > model * _MAX_PRICE_RATIO
+        # Una puja o un coche averiado sí pueden costar muy poco.
+        too_low = (
+            year is not None
+            and row.price * _MAX_PRICE_RATIO < year
+            and not (row.has_problem or row.auction)
+        )
+        if too_high or too_low:
+            impossible.add(row.listing_id)
+    return impossible
 
 
 def _is_comparable(row: MarketRow, other: MarketRow, *, strict: bool) -> bool:
@@ -405,6 +441,9 @@ class MarketModels:
     """
 
     def __init__(self, rows: list[MarketRow]) -> None:
+        # No son precios de venta: ni se enseñan ni valoran a otros.
+        self.impossible = find_impossible_prices(rows)
+        rows = [row for row in rows if row.listing_id not in self.impossible]
         self._rows: dict[tuple[str, str], list[MarketRow]] = defaultdict(list)
         for row in rows:
             if not row.has_problem and row.year:
@@ -598,7 +637,10 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
         "photo_effect": models.photo_effect(row),
         "seller_fees": row.seller_fees,
     }
-    if row.has_problem:
+    if row.listing_id in models.impossible:
+        analysis["excluded"] = IMPOSSIBLE_PRICE
+        analysis["warnings"].append("suspicious_price")
+    if analysis["excluded"]:
         return analysis
 
     markets = models.local(row)
@@ -918,6 +960,7 @@ def score_all(session: Session) -> dict:
         "listings": len(rows),
         "scored": scored,
         "excluded": sum(row.has_problem for row in rows),
+        "impossible_prices": len(models.impossible),
         "duplicates": len(models.duplicates),
         "opportunities": opportunities,
         "median_error": {
