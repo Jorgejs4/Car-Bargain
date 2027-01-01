@@ -93,12 +93,12 @@ class _Seen:
 
 
 # Lo que `listings` o las columnas del snapshot ya tienen.
-_IN_COLUMNS = {
+IN_COLUMNS = {
     *("source", "source_listing_id", "url", "country", "is_historical", "published_at"),
     *("scraped_at", "price", "currency", "mileage", "title", "description", "seller_comment"),
     *("seller_type", "city"),
 }
-_STORED = NormalizedListing.model_fields.keys() - _IN_COLUMNS - {"image_urls"}
+_STORED = NormalizedListing.model_fields.keys() - IN_COLUMNS - {"image_urls"}
 
 
 def stored_data(raw: dict) -> dict:
