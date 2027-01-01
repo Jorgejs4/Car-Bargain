@@ -262,6 +262,7 @@ export interface ListingFilters {
   min_net_margin?: number;
   only_opportunities?: boolean;
   buyer?: Buyer;
+  buyer_region?: string;
   min_days_on_sale?: number;
   price_dropped?: boolean;
   sort_by?: string;
@@ -369,9 +370,10 @@ export async function fetchHistoricalListings(
 export async function fetchListingDetail(
   id: number,
   buyer?: Buyer,
+  region?: string,
   signal?: AbortSignal
 ): Promise<ListingDetail> {
-  return getJson<ListingDetail>(`/api/v1/listings/${id}${buildQuery({ buyer })}`, signal);
+  return getJson<ListingDetail>(`/api/v1/listings/${id}${buildQuery({ buyer, buyer_region: region })}`, signal);
 }
 
 export interface ComparableCar {
@@ -634,7 +636,7 @@ export interface OfferTerms {
   transfer_tax_rate: number;
   /** Comunidad con la que se publican las oportunidades; "" si no hay ninguna. */
   region: string;
-  regions: { code: string; name: string; rate: number; official: boolean }[];
+  regions: { code: string; name: string; rate: number; official: boolean; registration_tax_rate: number }[];
   /** Escala del IRPF: [hasta cuánto, tipo]; el último tramo no tiene tope. */
   income_tax_scale: [number | null, number][];
   /** Perfil con el que se publican las oportunidades. */

@@ -1,6 +1,8 @@
 "use client";
 
 import { useState, useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
+import { saveRegion, useRegion } from "@/lib/region";
 import type { CostName, OfferTerms } from "@/lib/api";
 import { BUYERS, type Buyer } from "@/lib/buyers";
 import { fmtMoney } from "@/lib/format";
@@ -80,10 +82,11 @@ function beforeTax(left: number, scale: Scale): number {
 }
 
 /** Cuánto se puede pagar para ganar lo que se quiere, con los gastos de cada uno. */
-export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
+export function OfferCalculator({ terms, askingPrice, privateSeller = false, region: fromServer }: {
   terms: OfferTerms;
   askingPrice: number | null;
   privateSeller?: boolean;
+  region?: string;
 }) {
   const stored = parseStored(useSyncExternalStore(subscribe, () => localStorage.getItem(STORAGE_KEY) ?? "{}", () => "{}"));
   const [saleText, setSale] = useState<string | null>(null);
@@ -95,7 +98,8 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
   const buyer = buyerChoice ?? terms.buyer;
   const seller = sellerChoice ?? (privateSeller ? "private" : "dealer");
   const particular = buyer === "particular";
-  const region = stored.region ?? terms.region;
+  const router = useRouter();
+  const region = useRegion(fromServer) ?? terms.region;
   const chosenRegion = terms.regions.find((r) => r.code === region);
 
   const imported = terms.country !== "ES";
@@ -119,7 +123,7 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
   const originVat = !particular && seller === "dealer" ? terms.origin_vat_rate : null;
   const byPrivate = particular && seller === "private";
   const transfer = byPrivate ? (chosenRegion?.rate ?? terms.transfer_tax_rate) : 0;
-  const tax = terms.registration_tax_rate;
+  const tax = chosenRegion?.registration_tax_rate ?? terms.registration_tax_rate;
   const scale = terms.income_tax_scale;
   // La preparación no se resta de la ganancia en el IRPF.
   const preparation = toNumber(costText("preparation")) ?? 0;
@@ -189,11 +193,15 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
         {choice("Compro como", buyer, BUYERS, setBuyer)}
         {choice("Me lo vende", seller, SELLERS, setSeller)}
         {originVat != null && choice("Cómo factura", regime, REGIMES, setRegime)}
-        {byPrivate && choice(
-          "Mi comunidad (para el ITP)",
+        {choice(
+          "Mi comunidad autónoma",
           chosenRegion?.code ?? "",
-          Object.fromEntries([["", "Sin elegir"], ...terms.regions.map((r) => [r.code, r.name])]),
-          (value) => save({ ...stored, region: value }),
+          Object.fromEntries(terms.regions.map((r) => [r.code, r.name])),
+          (code) => {
+            saveRegion(code);
+            // El margen de la ficha se calcula en el servidor.
+            router.refresh();
+          },
         )}
       </div>
 

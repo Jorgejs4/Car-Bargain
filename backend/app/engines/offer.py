@@ -25,14 +25,21 @@ def offer_terms(
     *, sale_price: float | None, country: str, co2_g_km: float | None, fuel: str | None, year: int | None
 ) -> dict:
     """Precio de venta en España y costes de traer y revender un coche de `country`."""
-    imported = estimate_import(
-        source_country=country,
-        target_country="ES",
-        price_eur=_RATE_BASE,
-        co2_g_km=co2_g_km,
-        fuel=fuel,
-        year=year,
-    )
+    def estimate(region: str):
+        return estimate_import(
+            region=region,
+            source_country=country,
+            target_country="ES",
+            price_eur=_RATE_BASE,
+            co2_g_km=co2_g_km,
+            fuel=fuel,
+            year=year,
+        )
+
+    def registration_rate(region: str) -> float:
+        return round(estimate(region).registration_tax / _RATE_BASE, 6)
+
+    imported = estimate(settings.buyer_region)
     resale = current_rules()
     return {
         "country": imported.source_country,
@@ -43,7 +50,13 @@ def offer_terms(
         "transfer_tax_rate": transfer_tax_rate(settings.buyer_region),
         "region": settings.buyer_region,
         "regions": [
-            {"code": code, "name": name, "rate": rate, "official": official}
+            {
+                "code": code,
+                "name": name,
+                "rate": rate,
+                "official": official,
+                "registration_tax_rate": registration_rate(code),
+            }
             for code, (name, rate, official) in TRANSFER_TAX.items()
         ],
         "income_tax_scale": resale.income_tax_scale,

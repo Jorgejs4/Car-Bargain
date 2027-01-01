@@ -28,21 +28,28 @@ class TaxedCar:
     fuel: str | None = None
     power_kw: float | None = None
     weight_kg: float | None = None
+    region: str = ""  # comunidad de quien matricula, en España
 
     def months_old(self, today: date) -> int:
         """Meses cumplidos, suponiendo que se matriculó en diciembre."""
         return max((today.year - self.year) * 12 + today.month - 12, 0)
 
 
+# Comunidades con tipo propio desde 200 g/km (o sin acreditar): Hacienda, «Tributación
+# autonómica. Medidas 2026», capítulo I, p. 33. Cantabria sube además el tramo 160-200,
+# pero lo deja en el 9,75 % estatal.
+SPAIN_TOP_RATE = {"AS": 0.16, "CB": 0.15, "CT": 0.16, "IB": 0.16, "MC": 0.159, "VC": 0.16}
+
+
 def spain(car: TaxedCar, today: date) -> float:
-    """IEDMT: tipo estatal por CO₂ (algunas comunidades aplican recargo).
+    """IEDMT por CO₂, con el tipo de la comunidad si lo tiene.
 
     Hasta 120 g/km exento; más de 120 y menos de 160, 4,75 %; desde 160 y menos de
     200, 9,75 %; desde 200 o sin acreditar, 14,75 %.
     """
     co2 = car.co2_g_km
     if co2 is None or co2 >= 200:
-        rate = 0.1475
+        rate = SPAIN_TOP_RATE.get(car.region, 0.1475)
     elif co2 >= 160:
         rate = 0.0975
     elif co2 > 120:
