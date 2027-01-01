@@ -61,7 +61,7 @@ from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v12"
+MODEL_VERSION = "market-v13"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -146,6 +146,7 @@ class MarketRow:
     version: str | None = None  # como la escribe el anuncio: "S line 35 TDI"
     seller_type: str | None = None
     specs: dict[str, int] = field(default_factory=dict)  # `NormalizedListing.specs`
+    seller_fees: float = 0.0  # gastos que el vendedor cobra aparte del precio
 
     @property
     def listed_price(self) -> float:
@@ -595,6 +596,7 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
         "resale_costs": None,
         "warnings": [],
         "photo_effect": models.photo_effect(row),
+        "seller_fees": row.seller_fees,
     }
     if row.has_problem:
         return analysis
@@ -644,7 +646,7 @@ def analyze(row: MarketRow, models: MarketModels) -> dict:
             "roi": None,
         }
         if estimate is not None:
-            total = row.price + estimate.total_import_cost
+            total = row.price + row.seller_fees + estimate.total_import_cost
             destination.update(
                 import_cost=estimate.total_import_cost,
                 total_cost=round(total, 2),
@@ -715,6 +717,7 @@ def fetch_market_rows(session: Session, vehicles: list[tuple[str, str]] | None =
             text["has_problem"].astext.label("has_problem"),
             text["deal_eligible"].astext.label("deal_eligible"),
             text["cosmetic_types"].label("cosmetic_types"),
+            text["seller_fees"].astext.label("seller_fees"),
             latest.c.price,
             latest.c.mileage,
             latest.c.auction,
@@ -778,6 +781,7 @@ def fetch_market_rows(session: Session, vehicles: list[tuple[str, str]] | None =
                 version=r.version,
                 seller_type=r.seller_type,
                 specs=r.specs or {},
+                seller_fees=float(r.seller_fees or 0),
             )
         )
     return rows
@@ -796,7 +800,7 @@ def _other_regions(row: MarketRow, sale: float, import_cost: float | None, profi
         cost = None if import_cost is None else _import_estimate(row, "ES", region).total_import_cost
         key = (cost, transfer_tax_rate(region))
         if key not in costs:
-            margin = round(sale - row.price - (cost or 0.0), 2)
+            margin = round(sale - row.price - row.seller_fees - (cost or 0.0), 2)
             costs[key] = cost, {
                 buyer: round(
                     margin
@@ -806,7 +810,7 @@ def _other_regions(row: MarketRow, sale: float, import_cost: float | None, profi
                         buyer=buyer,
                         country=row.country,
                         private_seller=row.seller_type == "private",
-                        import_cost=cost or 0.0,
+                        import_cost=(cost or 0.0) + row.seller_fees,
                         region=region,
                     ).total,
                     2,
@@ -835,13 +839,13 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
     import_cost = total_cost = None
     if row.country != "ES" and not row.has_problem:
         import_cost = _import_estimate(row, "ES").total_import_cost  # España siempre se calcula
-        total_cost = round(row.price + import_cost, 2)
+        total_cost = round(row.price + row.seller_fees + import_cost, 2)
 
     margin = net_margin = score = None
     # El IVA de un coche casi nuevo solo se paga al importarlo.
     vat_risk = row.country != "ES" and "new_vehicle_vat" in analysis["warnings"]
     if sale and row.clean and trusted and not vat_risk and not new:
-        margin = round(sale - (row.price if total_cost is None else total_cost), 2)
+        margin = round(sale - (row.price + row.seller_fees if total_cost is None else total_cost), 2)
         score = round(margin / sale, 6)
         analysis["profiles"] = {}
         for buyer in BUYERS:
@@ -851,7 +855,7 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
                 buyer=buyer,
                 country=row.country,
                 private_seller=row.seller_type == "private",
-                import_cost=import_cost or 0.0,
+                import_cost=(import_cost or 0.0) + row.seller_fees,
                 region=settings.buyer_region,
             )
             analysis["profiles"][buyer] = {

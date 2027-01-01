@@ -291,6 +291,9 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
                 <DataRow label="ITV e inspección">{fmtMoney(breakdown.itv_inspection)}</DataRow>
                 <DataRow label="Gestoría y tasas">{fmtMoney(breakdown.registration_fees)}</DataRow>
                 <DataRow label="Total de importación">{fmtMoney(breakdown.total_import_cost)}</DataRow>
+                {breakdown.total_cost_es - breakdown.total_import_cost > (listing.price ?? Infinity) && (
+                  <DataRow label="Gastos del vendedor">{fmtMoney(breakdown.total_cost_es - breakdown.total_import_cost - listing.price!)}</DataRow>
+                )}
                 <DataRow label="Compra más importación">{fmtMoney(breakdown.total_cost_es)}</DataRow>
                 <DataRow label="Reglas fiscales">{breakdown.rules_version}</DataRow>
               </DataList>

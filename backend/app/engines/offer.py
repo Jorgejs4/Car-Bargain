@@ -22,7 +22,8 @@ from app.engines.resale_costs import (
 _RATE_BASE = 100_000.0
 
 def offer_terms(
-    *, sale_price: float | None, country: str, co2_g_km: float | None, fuel: str | None, year: int | None
+    *, sale_price: float | None, country: str, co2_g_km: float | None, fuel: str | None, year: int | None,
+    seller_fees: float = 0.0,
 ) -> dict:
     """Precio de venta en España y costes de traer y revender un coche de `country`."""
     def estimate(region: str):
@@ -44,6 +45,7 @@ def offer_terms(
     return {
         "country": imported.source_country,
         "sale_price": sale_price,
+        "seller_fees": seller_fees,
         "target_profit": settings.min_net_margin,
         "registration_tax_rate": round(imported.registration_tax / _RATE_BASE, 6),
         "vat_rate": resale.vat_rate,
