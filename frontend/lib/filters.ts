@@ -48,6 +48,25 @@ export function parseFilters(params: SearchParams, defaultSort: string): Listing
 }
 
 /**
+ * La portada separa importar (resto de Europa, por defecto) de comprar en España.
+ * Las búsquedas guardadas antiguas sin `region` siguen avisando de toda Europa.
+ */
+export function homeRegion(params: SearchParams): "EU" | "ES" {
+  return str(params.region)?.toUpperCase() === "ES" ? "ES" : "EU";
+}
+
+/** Cambia de pestaña conservando el resto de filtros. */
+export function regionHref(params: SearchParams, region: "EU" | "ES"): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    const text = str(value);
+    if (key !== "page" && key !== "region" && text) query.set(key, text);
+  }
+  if (region === "ES") query.set("region", region);
+  return query.size ? `/?${query}` : "/";
+}
+
+/**
  * La portada solo enseña anuncios activos; por defecto, solo oportunidades.
  * `backend/app/services/saved_search.py` traduce igual las búsquedas guardadas.
  */
@@ -55,6 +74,7 @@ export function parseHomeFilters(params: SearchParams): ListingFilters {
   const onlyDeals = params.gangas !== "no";
   return {
     ...parseFilters(params, "net_margin-desc"),
+    region: homeRegion(params),
     status: "ACTIVE",
     only_clean: onlyDeals,
     only_opportunities: onlyDeals,

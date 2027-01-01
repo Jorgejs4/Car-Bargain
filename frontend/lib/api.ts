@@ -339,6 +339,14 @@ export async function fetchListings(
   );
 }
 
+/** Cuándo se vio por última vez un anuncio activo: la fecha de los datos. */
+export async function fetchDataDate(): Promise<{ iso: string; old: boolean } | null> {
+  const page = await fetchListings({ status: "ACTIVE", sort_by: "last_seen", sort_order: "desc", page_size: 1 });
+  const iso = page.items[0]?.last_seen_at;
+  // Los portales se leen varias veces al día: pasado un día sin datos nuevos, algo se ha parado.
+  return iso ? { iso, old: Date.now() - new Date(iso).getTime() > 24 * 60 * 60 * 1000 } : null;
+}
+
 export async function fetchHistoricalListings(
   filters: ListingFilters = {},
   signal?: AbortSignal
