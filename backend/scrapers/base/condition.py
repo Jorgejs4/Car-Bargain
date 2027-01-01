@@ -9,8 +9,10 @@ como buen estado.
 import re
 from collections.abc import Sequence
 
+from scrapers.base.fees import seller_fees
+
 # Se guarda en cada análisis; subirla hace que los anuncios se reanalicen.
-ANALYZER_VERSION = "lexicon-v6"
+ANALYZER_VERSION = "lexicon-v7"
 
 SIGNAL_KEYS = (
     "accident_free",
@@ -291,6 +293,7 @@ def extract_condition_signals(
             "description_available": description_available,
             "cosmetic_types": [],
             "deal_eligible": False,
+            "seller_fees": seller_fees(text),
             "source": source,
             "confidence": 0.0,
             "analyzer_version": ANALYZER_VERSION,

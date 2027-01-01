@@ -630,3 +630,17 @@ def test_stored_text_is_reanalyzed_without_refetching(db_session) -> None:
     db_session.refresh(listing)
     assert listing.text_signals["has_accident"] and listing.text_signals["detail_fetched"]
     assert reanalyze_stored_text(db_session) == 0
+
+
+def test_seller_fees_lower_the_margins() -> None:
+    cars = _market("ES", 18_000, 20, n=8)
+
+    def values(fees: float) -> dict:
+        car = _row(1, "DE", 12_000, seller_fees=fees)
+        analysis = analyze(car, MarketModels([car, *cars]))
+        return _listing_values(car, analysis)
+
+    free, charged = values(0), values(500)
+    assert charged["total_cost_es"] == free["total_cost_es"] + 500
+    assert charged["cross_border_margin"] == free["cross_border_margin"] - 500
+    assert charged["net_margin"] < free["net_margin"]
