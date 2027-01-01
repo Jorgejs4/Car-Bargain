@@ -629,6 +629,8 @@ export interface OfferTerms {
   country: string;
   /** Venta prudente en España; null si no hay datos para fiarse. */
   sale_price: number | null;
+  /** Gastos que el vendedor cobra aparte del precio. */
+  seller_fees: number;
   target_profit: number;
   /** Impuesto de matriculación como fracción del precio de compra. */
   registration_tax_rate: number;

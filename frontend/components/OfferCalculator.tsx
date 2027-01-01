@@ -117,7 +117,7 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false, reg
   const sale = toNumber(saleText ?? (terms.sale_price != null ? String(Math.round(terms.sale_price)) : ""));
   const profit = toNumber(profitText ?? stored.profit ?? String(terms.target_profit));
   const costs = names.map((name) => toNumber(costText(name)));
-  const fixed = costs.every((cost) => cost != null) ? costs.reduce<number>((sum, cost) => sum + (cost ?? 0), 0) : null;
+  const fixed = costs.every((cost) => cost != null) ? costs.reduce<number>((sum, cost) => sum + (cost ?? 0), terms.seller_fees) : null;
 
   const vat = terms.vat_rate / (1 + terms.vat_rate);
   const originVat = !particular && seller === "dealer" ? terms.origin_vat_rate : null;
@@ -242,7 +242,8 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false, reg
         {particular
           ? `Como particular no repercutes IVA: se descuenta el IRPF de la ganancia (del ${percent(scale[0][1])} al ${percent(scale[scale.length - 1][1])} según cuánto ganes en el año)${byPrivate ? ` y el ${percent(transfer)} de ITP por comprar a un particular${chosenRegion?.official ? "" : " (tipo estatal, sin confirmar para tu comunidad)"}. No se cuentan las cuotas fijas de coches viejos ni los tipos especiales por potencia` : ""}. Si revendes de forma habitual es una actividad económica y tienes que darte de alta.`
           : `Descuenta el IVA ${regime === "margin" ? "de la diferencia entre venta y compra" : "de toda la venta"}, antes del impuesto sobre tus beneficios.`}
-        {tax > 0 && ` Incluye el impuesto de matriculación (${percent(tax)} de la compra).`} Los gastos de partida son orientativos.
+        {tax > 0 && ` Incluye el impuesto de matriculación (${percent(tax)} de la compra).`}
+        {terms.seller_fees > 0 && ` Incluye ${fmtMoney(terms.seller_fees)} de gastos que cobra el vendedor aparte.`} Los gastos de partida son orientativos.
       </p>
       {edited && (
         <button type="button" className={`text-sm ${linkClass}`} onClick={() => { setSale(null); setProfit(null); setBuyer(null); setSeller(null); setRegime(null); save({}); }}>

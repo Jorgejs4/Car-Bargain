@@ -8,6 +8,7 @@ export function ResaleMargin({ listing }: { listing: ListingListItem }) {
   if (price == null) return <p className="text-sm text-muted">Sin precio, no se puede calcular el margen.</p>;
 
   const importCost = listing.country === "ES" ? null : listing.estimated_import_cost;
+  const fees = Number(listing.text_signals?.seller_fees) || 0;
   const known = margin != null && net != null && sale != null;
   return (
     <div className="space-y-3">
@@ -27,7 +28,7 @@ export function ResaleMargin({ listing }: { listing: ListingListItem }) {
         <ValueBar
           parts={[
             { label: "Compra", value: price, kind: "price" },
-            { label: "Importación", value: importCost ?? 0, kind: "cost" },
+            { label: "Importación y gastos del vendedor", value: (importCost ?? 0) + fees, kind: "cost" },
             { label: "Impuestos y gastos de reventa", value: margin - net, kind: "resale" },
             { label: "Margen neto", value: net, kind: "margin" },
           ]}
@@ -36,6 +37,7 @@ export function ResaleMargin({ listing }: { listing: ListingListItem }) {
       <dl className="space-y-1 text-sm">
         {sale != null && <Row label="Venta prudente en España" value={sale} />}
         <Row label="Compra" value={-price} swatch="bg-chart-price" />
+        {fees > 0 && <Row label="Gastos del vendedor" value={-fees} swatch="bg-chart-cost" />}
         {importCost != null && <Row label="Importación" value={-importCost} swatch="bg-chart-cost" />}
         {known && <Row label="Margen bruto" value={margin} />}
         {known && <Row label="Impuestos y gastos de reventa" value={net - margin} swatch="bg-chart-cost/50" />}

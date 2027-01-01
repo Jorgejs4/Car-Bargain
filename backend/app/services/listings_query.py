@@ -536,6 +536,7 @@ def get_listing_detail(
             co2_g_km=float(own["co2_g_km"]) if own["co2_g_km"] is not None else None,
             fuel=own["fuel"],
             year=int(own["year"]) if own["year"] is not None else None,
+            seller_fees=(listing.text_signals or {}).get("seller_fees") or 0.0,
         )
     data["also_listed_in"] = _also_listed_in(session, listing)
 
@@ -559,7 +560,9 @@ def get_listing_detail(
             "itv_inspection": estimate.itv_inspection,
             "registration_fees": estimate.registration_fees,
             "total_import_cost": estimate.total_import_cost,
-            "total_cost_es": float(latest.price) + estimate.total_import_cost,
+            "total_cost_es": float(latest.price)
+            + ((listing.text_signals or {}).get("seller_fees") or 0.0)
+            + estimate.total_import_cost,
             "rules_version": estimate.rules_version,
         }
 
@@ -584,13 +587,15 @@ def _analysis_for(listing: Listing, data: dict, buyer: str | None, region: str |
     sale, margin = listing.predicted_price_es, data["margin"]
     if other_region and sale is not None and margin is not None:
         import_cost = data["estimated_import_cost"] or 0.0
+        fees = analysis.get("seller_fees") or 0.0
+        imported = import_cost if listing.country != "ES" else 0.0
         costs = estimate_resale(
             sale_price=sale,
-            purchase_price=sale - margin - (import_cost if listing.country != "ES" else 0.0),
+            purchase_price=sale - margin - imported - fees,
             buyer=data["buyer"],
             country=listing.country,
             private_seller=listing.seller_type == "private",
-            import_cost=import_cost,
+            import_cost=imported + fees,
             region=region,
         ).as_dict()
         destinations = [
