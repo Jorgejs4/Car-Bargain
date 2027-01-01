@@ -20,6 +20,7 @@ import { ListingPrice } from "@/components/ListingPrice";
 import { OfferCalculator } from "@/components/OfferCalculator";
 import { BUYERS, parseBuyer, type Buyer } from "@/lib/buyers";
 import { Plate } from "@/components/Plate";
+import { PriceConfidence } from "@/components/PriceConfidence";
 import { PriceChart } from "@/components/PriceChart";
 import { buttonPrimary, DataList, DataRow, linkClass, Notice, Page, Panel, Tag } from "@/components/ui";
 import { ResaleMargin } from "@/components/ResaleMargin";
@@ -203,8 +204,13 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
   const values = [...analysis.cheapest.map((c) => analysis.markets[c].value), analysis.europe?.value ?? 0];
   const highest = Math.max(...values);
   const breakdown = listing.import_breakdown;
+  // Manda el precio de venta en España; sin él, el del país del anuncio.
+  const main = ["ES", listing.country].find((code) => code && analysis.markets[code]) ?? null;
+  const explained = main ? analysis.markets[main] : analysis.europe;
 
   return (
+    <>
+    {explained && <PriceConfidence key={listing.id} listingId={listing.id} country={main} market={explained} />}
     <div className="grid items-start gap-6 lg:grid-cols-2">
       <Panel title="Valor por país">
         <ul className="space-y-4">
@@ -285,6 +291,7 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
         )}
       </Panel>
     </div>
+    </>
   );
 }
 
