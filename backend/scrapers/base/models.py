@@ -32,6 +32,11 @@ class NormalizedListing(BaseModel):
     # y `month` (de matriculación). Solo valen para comparar: dos códigos iguales, mismo dato.
     specs: dict[str, int] = Field(default_factory=dict)
 
+    # Extras de la ficha, con los códigos del portal (iguales en todos los países), y la
+    # tapicería como la escribe. Solo los trae la ficha de AutoScout24.
+    equipment: list[int] | None = None
+    upholstery: str | None = None
+
     price: float
     currency: str = "EUR"
     # Precio publicado cuando exige financiar; `price` es entonces el de contado.

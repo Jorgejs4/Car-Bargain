@@ -583,7 +583,7 @@ def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
     monkeypatch.setattr(
         tasks,
         "fetch_listing_detail",
-        lambda source, url: {"description": "Motorschaden, nicht fahrbereit.", "co2_g_km": 139.0, "specs": {"body": 1}},
+        lambda source, url: {"description": "Motorschaden, nicht fahrbereit.", "co2_g_km": 139.0, "specs": {"body": 1}, "equipment": [30, 130]},
     )
     assert tasks.enrich_listing_text(listing_id)["deal_eligible"] is False
     co2_of_the_ad = (
@@ -598,6 +598,8 @@ def test_enrich_reads_seller_text_and_co2(monkeypatch) -> None:
         assert listing.text_signals["has_problem"] is True
         assert float(listing.vehicle.co2_g_km) == 139.0
         assert db.scalar(co2_of_the_ad) == "139.0"
+        latest = select(ListingSnapshot.raw_data["equipment"]).where(ListingSnapshot.listing_id == listing_id)
+        assert db.scalar(latest.order_by(ListingSnapshot.id.desc()).limit(1)) == [30, 130]
         latest = select(ListingSnapshot).where(ListingSnapshot.listing_id == listing_id)
         assert db.scalars(latest.order_by(ListingSnapshot.id.desc())).first().raw_data["specs"] == {"body": 1}
         # Ya leído con esta versión: no se vuelve a pedir.
