@@ -613,7 +613,11 @@ export interface OfferTerms {
   registration_tax_rate: number;
   vat_rate: number;
   transfer_tax_rate: number;
-  income_tax_rate: number;
+  /** Comunidad con la que se publican las oportunidades; "" si no hay ninguna. */
+  region: string;
+  regions: { code: string; name: string; rate: number; official: boolean }[];
+  /** Escala del IRPF: [hasta cuánto, tipo]; el último tramo no tiene tope. */
+  income_tax_scale: [number | null, number][];
   /** Perfil con el que se publican las oportunidades. */
   buyer: Buyer;
   /** IVA del país de compra; null si el régimen del vendedor no cambia la cuenta. */

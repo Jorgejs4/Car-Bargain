@@ -71,6 +71,9 @@ class Settings(BaseSettings):
     # Perfil con el que se calculan las oportunidades publicadas y los avisos; la web deja
     # elegir otro (`engines/resale_costs.py`).
     buyer_profile: Literal["particular", "professional", "professional_no_vat_id"] = "particular"
+    # Comunidad de quien compra, para el ITP (código de `resale_costs.TRANSFER_TAX`).
+    # Vacío: el tipo estatal.
+    buyer_region: str = ""
 
     # Clave compartida de los endpoints internos POST /internal/* (no públicos).
     internal_api_key: str = "dev-internal-key-change-me"

@@ -254,11 +254,17 @@ el portal quedan sin nota.
   usuario no mete, se toman de lo que tiene la mayoría de los coches parecidos.
 - **Perfil de comprador.** El margen neto depende de quién compra. Se calculan los tres y
   `BUYER_PROFILE` (por defecto `particular`) decide cuál se publica; en la web se puede cambiar.
-  - `particular`: sin IVA al revender; ITP (4 %, cambia según la comunidad) si compra a un
-    particular e IRPF (19 %) sobre la ganancia. Revender de forma habitual es actividad
-    económica y obliga a darse de alta.
+  - `particular`: sin IVA al revender. IRPF sobre la ganancia con la escala del ahorro (19 %
+    hasta 6.000 €, 21 % hasta 50.000 €, 23 %, 27 % y 30 %; AEAT, manual del modelo 100 de
+    2025), suponiendo que no hay otras ganancias ese año. ITP si compra a un particular: el
+    tipo general de su comunidad (`BUYER_REGION`; vacío, 4 %). Revender de forma habitual es
+    actividad económica y obliga a darse de alta.
   - `professional` (con NIF-IVA) y `professional_no_vat_id`: IVA en la reventa. Si el vendedor
     extranjero es profesional se toma el peor entre REBU y régimen general (DGT V1919-23: si
     factura en general no cabe REBU), porque los anuncios no dicen cuál usa.
-  - Sin confirmar en fuente oficial: que el ITP se aplique así a un coche comprado fuera
-    (preguntar a una gestoría) y el tipo del IRPF usado.
+  - ITP: Hacienda, «Tributación autonómica. Medidas 2026», capítulo I, y páginas de Madrid,
+    Aragón, Andalucía y Murcia. Sin confirmar: Baleares, Navarra, País Vasco, Ceuta y
+    Melilla (se usa el 4 %), y que se aplique a un coche comprado fuera.
+  - No modelado: cuotas fijas de coches viejos (Aragón, Murcia y otras), 8 % de Andalucía
+    por encima de 15 CV fiscales y demás tipos especiales, y la tabla de valores de Hacienda
+    como base mínima.

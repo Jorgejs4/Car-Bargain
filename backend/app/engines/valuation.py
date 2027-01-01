@@ -56,7 +56,7 @@ from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v11"
+MODEL_VERSION = "market-v12"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -767,6 +767,7 @@ def _listing_values(row: MarketRow, analysis: dict) -> dict:
                 country=row.country,
                 private_seller=row.seller_type == "private",
                 import_cost=import_cost or 0.0,
+                region=settings.buyer_region,
             )
             analysis["profiles"][buyer] = {
                 "net_margin": round(margin - resale.total, 2),

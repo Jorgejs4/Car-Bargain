@@ -1,6 +1,11 @@
 """Margen neto según quién compra."""
 
-from app.engines.resale_costs import BUYERS, estimate_resale
+from app.engines.resale_costs import (
+    BUYERS,
+    current_rules,
+    estimate_resale,
+    income_tax_on,
+)
 from app.main import app
 from app.models import Listing
 from fastapi.testclient import TestClient
@@ -64,3 +69,16 @@ def test_the_api_filters_and_sorts_by_the_chosen_buyer(committed_session) -> Non
     assert ids("professional_no_vat_id") == []
     detail = client.get(f"/api/v1/listings/{listing.id}", params={"buyer": "professional"}).json()
     assert detail["net_margin"] == 900
+
+
+def test_transfer_tax_depends_on_the_buyer_region() -> None:
+    assert _total("particular", private_seller=True, region="GA").transfer_tax == 1_120
+    assert _total("particular", private_seller=True, region="??").transfer_tax == 560
+
+
+def test_income_tax_follows_the_savings_scale() -> None:
+    scale = current_rules().income_tax_scale
+    assert income_tax_on(-500, scale) == 0
+    assert income_tax_on(6_000, scale) == 1_140
+    assert income_tax_on(50_000, scale) == 10_380
+    assert income_tax_on(310_000, scale) == 74_880

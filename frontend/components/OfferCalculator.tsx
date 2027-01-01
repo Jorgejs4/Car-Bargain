@@ -53,6 +53,32 @@ type Regime = keyof typeof REGIMES;
 const SELLERS = { dealer: "Un profesional", private: "Un particular" };
 type Seller = keyof typeof SELLERS;
 
+type Scale = OfferTerms["income_tax_scale"];
+
+function incomeTax(gain: number, scale: Scale): number {
+  let tax = 0;
+  let lower = 0;
+  for (const [upper, rate] of scale) {
+    tax += Math.max(Math.min(gain, upper ?? Infinity) - lower, 0) * rate;
+    lower = upper ?? lower;
+  }
+  return tax;
+}
+
+/** Ganancia sujeta a IRPF que deja `left` después de pagarlo. */
+function beforeTax(left: number, scale: Scale): number {
+  if (left <= 0) return left;
+  let lower = 0;
+  let rest = left;
+  for (const [upper, rate] of scale) {
+    const room = ((upper ?? Infinity) - lower) * (1 - rate);
+    if (rest <= room) return lower + rest / (1 - rate);
+    rest -= room;
+    lower = upper ?? lower;
+  }
+  return lower + rest;
+}
+
 /** Cuánto se puede pagar para ganar lo que se quiere, con los gastos de cada uno. */
 export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
   terms: OfferTerms;
@@ -69,6 +95,8 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
   const buyer = buyerChoice ?? terms.buyer;
   const seller = sellerChoice ?? (privateSeller ? "private" : "dealer");
   const particular = buyer === "particular";
+  const region = stored.region ?? terms.region;
+  const chosenRegion = terms.regions.find((r) => r.code === region);
 
   const imported = terms.country !== "ES";
   const names = COST_NAMES.filter(
@@ -89,9 +117,10 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
 
   const vat = terms.vat_rate / (1 + terms.vat_rate);
   const originVat = !particular && seller === "dealer" ? terms.origin_vat_rate : null;
-  const transfer = particular && seller === "private" ? terms.transfer_tax_rate : 0;
+  const byPrivate = particular && seller === "private";
+  const transfer = byPrivate ? (chosenRegion?.rate ?? terms.transfer_tax_rate) : 0;
   const tax = terms.registration_tax_rate;
-  const income = terms.income_tax_rate;
+  const scale = terms.income_tax_scale;
   // La preparación no se resta de la ganancia en el IRPF.
   const preparation = toNumber(costText("preparation")) ?? 0;
   // Lo que se paga por cada euro anunciado: con NIF-IVA, sin el IVA de origen.
@@ -100,7 +129,7 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
   function netFor(r: Regime, price: number): number {
     const spent = price * paid(r) * (1 + tax + transfer) + fixed!;
     const gross = sale! - spent;
-    if (particular) return gross - Math.max(gross + preparation, 0) * income;
+    if (particular) return gross - incomeTax(gross + preparation, scale);
     return gross - (r === "margin" ? Math.max(sale! - price, 0) : sale!) * vat;
   }
 
@@ -110,8 +139,8 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
     const unit = paid(r) * (1 + tax + transfer);
     if (particular) {
       // Ganancia antes de IRPF que hace falta para quedarse con `profit`.
-      const taxed = (profit + preparation * income) / (1 - income);
-      return Math.floor((sale - fixed - (taxed + preparation > 0 ? taxed : profit)) / unit);
+      const gain = beforeTax(profit + preparation, scale) - preparation;
+      return Math.floor((sale - fixed - gain) / unit);
     }
     if (r === "general") return Math.floor((sale * (1 - vat) - fixed - profit) / unit);
     const max = (sale * (1 - vat) - fixed - profit) / (1 + tax - vat);
@@ -160,6 +189,12 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
         {choice("Compro como", buyer, BUYERS, setBuyer)}
         {choice("Me lo vende", seller, SELLERS, setSeller)}
         {originVat != null && choice("Cómo factura", regime, REGIMES, setRegime)}
+        {byPrivate && choice(
+          "Mi comunidad (para el ITP)",
+          chosenRegion?.code ?? "",
+          Object.fromEntries([["", "Sin elegir"], ...terms.regions.map((r) => [r.code, r.name])]),
+          (value) => save({ ...stored, region: value }),
+        )}
       </div>
 
       <div aria-live="polite">
@@ -197,7 +232,7 @@ export function OfferCalculator({ terms, askingPrice, privateSeller = false }: {
       </details>
       <p className="text-sm text-muted">
         {particular
-          ? `Como particular no repercutes IVA: se descuenta el ${percent(income)} de IRPF sobre la ganancia${transfer > 0 ? ` y el ${percent(transfer)} de ITP por comprar a un particular (cambia según tu comunidad)` : ""}. Si revendes de forma habitual es una actividad económica y tienes que darte de alta.`
+          ? `Como particular no repercutes IVA: se descuenta el IRPF de la ganancia (del ${percent(scale[0][1])} al ${percent(scale[scale.length - 1][1])} según cuánto ganes en el año)${byPrivate ? ` y el ${percent(transfer)} de ITP por comprar a un particular${chosenRegion?.official ? "" : " (tipo estatal, sin confirmar para tu comunidad)"}. No se cuentan las cuotas fijas de coches viejos ni los tipos especiales por potencia` : ""}. Si revendes de forma habitual es una actividad económica y tienes que darte de alta.`
           : `Descuenta el IVA ${regime === "margin" ? "de la diferencia entre venta y compra" : "de toda la venta"}, antes del impuesto sobre tus beneficios.`}
         {tax > 0 && ` Incluye el impuesto de matriculación (${percent(tax)} de la compra).`} Los gastos de partida son orientativos.
       </p>
