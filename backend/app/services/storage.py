@@ -1,7 +1,8 @@
 """Mantiene la base dentro del plan gratuito de Neon.
 
-Al llegar a 1 GB Neon rechaza las escrituras. Antes de eso se borran los anuncios que menos
-aportan, los que hace más que no se ven: primero los que ya no están activos.
+Al llegar a 1 GB Neon rechaza las escrituras. Antes de eso se quita lo repetido que guardaron
+versiones anteriores y, si no basta, se borran los anuncios que menos aportan, los que hace más
+que no se ven: primero los que ya no están activos.
 """
 
 import logging
@@ -20,6 +21,7 @@ from app.models import (
     PhotoAnalysis,
     VehicleMatch,
 )
+from app.services.ingest import IN_COLUMNS
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,11 @@ def free_space(session: Session, max_mb: int = settings.database_max_mb) -> dict
     limit = max_mb * _MB
     used = disk = _disk_bytes(session)
     if used > limit:
+        _vacuum(session)
+        used = _data_bytes(session)
+    compacted = 0
+    if used > limit:
+        compacted = _compact(session)
         _vacuum(session)
         used = _data_bytes(session)
     deleted = []
@@ -65,9 +72,40 @@ def free_space(session: Session, max_mb: int = settings.database_max_mb) -> dict
     return {
         "disk_mb": disk // _MB,
         "used_mb": used // _MB,
+        "compacted": compacted,
         "deleted": len(deleted),
         "deleted_active": active,
     }
+
+
+# Un snapshot más nuevo del mismo anuncio.
+_NEWER = """exists (select 1 from listing_snapshots n where n.listing_id = s.listing_id
+    and (n.scraped_at, n.id) > (s.scraped_at, s.id)"""
+
+_COMPACT = (
+    # Lo que ya está en columnas.
+    """update listing_snapshots set raw_data = raw_data - cast(:columns as text[])
+    where jsonb_typeof(raw_data) = 'object' and jsonb_exists_any(raw_data, :columns)""",
+    # Fotos que nadie lee: valen las del último snapshot que las trae (`latest_photos`).
+    f"""update listing_snapshots s set raw_data = raw_data - 'image_urls'
+    where jsonb_exists(raw_data, 'image_urls') and {_NEWER}
+    and jsonb_typeof(n.raw_data->'image_urls') = 'array')""",
+    # El estado declarado solo se enseña el del último snapshot.
+    f"""update listing_snapshots s set condition_signals = null
+    where condition_signals is not null and {_NEWER})""",
+)
+
+
+def _compact(session: Session) -> int:
+    """Quita de los snapshots lo repetido o que nadie lee. Devuelve las filas reescritas."""
+    rewritten = sum(
+        session.execute(
+            text(statement), {"columns": sorted(IN_COLUMNS)} if ":columns" in statement else {}
+        ).rowcount
+        for statement in _COMPACT
+    )
+    session.commit()
+    return rewritten
 
 
 def _disk_bytes(session: Session) -> int:

@@ -68,7 +68,7 @@ def test_deletes_only_what_exceeds_starting_with_the_longest_unseen(committed_se
 
     result = storage.free_space(committed_session, max_mb=700)
 
-    assert result == {"disk_mb": 1000, "used_mb": 1000, "deleted": 3, "deleted_active": 0}
+    assert result == {"disk_mb": 1000, "used_mb": 1000, "compacted": 0, "deleted": 3, "deleted_active": 0}
     assert _left(committed_session) == {f"caducado-{days}" for days in range(1, 8)}
     assert committed_session.scalar(select(func.count()).select_from(ListingSnapshot)) == 7
 
@@ -97,3 +97,40 @@ def test_never_deletes_what_cannot_be_recovered(committed_session, used) -> None
     storage.free_space(committed_session, max_mb=1)
 
     assert _left(committed_session) == {"vendido", "historico", "favorito"}
+
+
+def test_repeated_data_goes_before_any_listing(committed_session, monkeypatch) -> None:
+    listing_id = _add(committed_session, "repetido", days_unseen=1)
+    db = committed_session
+    db.query(ListingSnapshot).delete()
+    for days, photos in ((3, ["vieja"]), (2, ["nueva"]), (1, None)):
+        raw = {"url": "https://x/1", "title": "Coche", "fuel": "diesel", "financed_price": 9}
+        if photos:
+            raw["image_urls"] = photos
+        db.add(
+            ListingSnapshot(
+                listing_id=listing_id,
+                scraped_at=NOW - timedelta(days=days),
+                price=10_000,
+                raw_data=raw,
+                condition_signals={"dia": days},
+            )
+        )
+    db.commit()
+    sizes = iter([1000, 100])  # al compactar deja de sobrar
+    monkeypatch.setattr(storage, "_disk_bytes", lambda _: 1000 * MB)
+    monkeypatch.setattr(storage, "_data_bytes", lambda _: next(sizes) * MB)
+
+    result = storage.free_space(db, max_mb=700)
+
+    assert result["deleted"] == 0
+    assert result["compacted"] > 0
+    oldest, middle, latest = db.scalars(
+        select(ListingSnapshot).order_by(ListingSnapshot.scraped_at)
+    ).all()
+    kept = {"fuel": "diesel", "financed_price": 9}
+    assert oldest.raw_data == kept
+    assert middle.raw_data == kept | {"image_urls": ["nueva"]}
+    assert latest.raw_data == kept
+    assert (oldest.condition_signals, latest.condition_signals) == (None, {"dia": 1})
+    assert storage._compact(db) == 0
