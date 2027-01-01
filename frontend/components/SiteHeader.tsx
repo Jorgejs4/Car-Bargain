@@ -13,6 +13,7 @@ const LINKS = [
   { href: "/historico", label: "Histórico" },
   { href: "/favoritos", label: "Favoritos" },
   { href: "/busquedas-guardadas", label: "Búsquedas" },
+  { href: "/preferencias", label: "Avisos" },
 ];
 
 export function SiteHeader() {
