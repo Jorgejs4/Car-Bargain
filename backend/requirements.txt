@@ -15,3 +15,5 @@ rapidfuzz>=3.14
 numpy>=2.0
 # kombu lo importa para hablar con Redis y no lo declara como dependencia.
 packaging>=24
+# Avisos al móvil (Web Push).
+pywebpush>=2.0

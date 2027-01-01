@@ -118,6 +118,9 @@ class Settings(BaseSettings):
     smtp_from: str | None = None
     alert_email_to: str | None = None
 
+    # Avisos al móvil: contacto que Web Push exige junto a la firma (solo dominio, sin ruta).
+    push_contact: str = "https://car-bargains-frontend.vercel.app"
+
     @field_validator("database_url")
     @classmethod
     def use_psycopg_driver(cls, url: str) -> str:

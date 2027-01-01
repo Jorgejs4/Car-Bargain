@@ -99,5 +99,5 @@ def _clean_committed_data():
     with engine.begin() as conn:
         conn.execute(
             text("TRUNCATE photo_analyses, listing_events, listing_snapshots, listings, vehicles, "
-                 "alert_preferences, users CASCADE")
+                 "alert_preferences, users, push_subscriptions, push_keys CASCADE")
         )
