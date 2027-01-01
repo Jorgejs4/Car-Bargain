@@ -14,7 +14,7 @@ import time
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import httpx
@@ -596,8 +596,10 @@ def _read_detail(listing_id: int) -> dict:
             if exc.response.status_code not in (404, 410):
                 raise
             detail = {}
-            _mark_gone(db, listing)
             fetch_status = f"http_{exc.response.status_code}"
+        if fetch_status != "ok" or detail.get("active") is False:
+            _mark_gone(db, listing)
+        listing.last_verified_at = datetime.now(timezone.utc)
 
         # Se guarda el texto original del vendedor: el análisis lee cada idioma
         # directamente y así no depende de un traductor externo con cuota.
@@ -616,6 +618,7 @@ def _read_detail(listing_id: int) -> dict:
         )
         signals["detail_fetched"] = True
         signals["specs_read"] = True
+        signals["offer_checked"] = True
         signals["detail_fetch_status"] = fetch_status
         listing.text_signals = signals
         listing.risk_score, listing.needs_review = _risk(listing.photo_signals, signals)
@@ -633,9 +636,12 @@ def _read_detail(listing_id: int) -> dict:
 
         known = latest.raw_data or {}
         listed = listed_price(latest.price, known) if latest.price is not None else None
-        cash = cash_price(description, listed) if listed else None
-        price = latest.price if listed is None else Decimal(str(cash or listed))
-        financed = listed if cash else None
+        # El precio de la ficha es el de ahora: puede haber cambiado desde la búsqueda.
+        current = detail.get("price") or listed
+        cash = cash_price(description, current) if current else None
+        price = latest.price if current is None else Decimal(str(cash or current))
+        financed = current if cash else None
+        # Solo lo que suma conocer el contado; un cambio del vendedor no cuenta aquí.
         surcharge = newly_found_surcharge(known, price, financed) if listed else Decimal(0)
         if surcharge and listing.initial_price is not None:
             listing.initial_price += surcharge
@@ -723,6 +729,20 @@ def _pending_text(db: Session, source_filter, limit: int) -> list[int]:
     without_specs = and_(
         Listing.source == "autoscout24", func.coalesce(signals["specs_read"].astext, "") != "true"
     )
+    # Una oportunidad se comprueba una vez y, si deja de salir en las búsquedas, cada
+    # pocos días: puede haberse vendido o cambiado de precio.
+    before = datetime.now(timezone.utc) - timedelta(hours=settings.recheck_after_hours)
+    unchecked = and_(
+        Listing.net_margin >= settings.min_net_margin,
+        Listing.duplicate_of_id.is_(None),
+        or_(
+            func.coalesce(signals["offer_checked"].astext, "") != "true",
+            and_(
+                Listing.last_seen_at < before,
+                func.coalesce(Listing.last_verified_at, Listing.last_seen_at) < before,
+            ),
+        ),
+    )
     return list(
         db.scalars(
             select(Listing.id)
@@ -730,12 +750,12 @@ def _pending_text(db: Session, source_filter, limit: int) -> list[int]:
                 source_filter,
                 Listing.status == ListingStatus.ACTIVE,
                 Listing.is_historical.is_(False),
-                or_(unread, without_specs),
+                or_(unread, without_specs, unchecked),
             )
             # Primero los que más margen prometen: son los que urge confirmar. Los que ya se
             # leyeron cuando aún no se guardaba la ficha técnica van después de los demás.
             .order_by(
-                case((unread, 0), else_=1),
+                case((unread, 0), (unchecked, 1), else_=2),
                 func.coalesce(
                     Listing.predicted_price_es - Listing.total_cost_es, Listing.absolute_margin
                 )

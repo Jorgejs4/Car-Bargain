@@ -10,7 +10,7 @@ import re
 from collections.abc import Sequence
 
 # Se guarda en cada análisis; subirla hace que los anuncios se reanalicen.
-ANALYZER_VERSION = "lexicon-v5"
+ANALYZER_VERSION = "lexicon-v6"
 
 SIGNAL_KEYS = (
     "accident_free",
@@ -26,6 +26,7 @@ SIGNAL_KEYS = (
     "not_running",
     "export_or_parts",
     "declared_damaged",
+    "engine_replaced",
 )
 
 # Problemas graves: el anuncio no se valora ni sirve de comparable.
@@ -39,6 +40,8 @@ SEVERE_KEYS = (
     "not_running",
     "export_or_parts",
     "declared_damaged",
+    # Con el motor cambiado, los km que se anuncian no describen el coche.
+    "engine_replaced",
 )
 
 # Desperfectos estéticos: el anuncio se valora descontando la reparación.
@@ -137,6 +140,18 @@ _SUPPORTED_LANGS: set[str] = set(_LEXICON)
 
 # Un accidente se busca en todos los idiomas: hay anuncios escritos en otro que el
 # de su país (un coche de España descrito en inglés).
+# Motor sustituido, por idioma. Va aparte de la avería: el motor funciona.
+_ENGINE_REPLACED = {
+    "de": [r"\b(?:austausch|tausch)motor\b", r"\bmotor (?:wurde )?(?:getauscht|ausgetauscht)\b"],
+    "es": [r"\bmotor (?:sustituido|reemplazado|de intercambio)\b", r"\bcambio de motor\b"],
+    "fr": [r"\bmoteur (?:remplac[ée]|chang[ée]|[ée]change standard)", r"\b[ée]change standard (?:du )?moteur\b"],
+    "it": [r"\bmotore (?:sostituito|di rotazione)\b", r"\bsostituzione (?:del )?motore\b"],
+    "nl": [r"\bruilmotor\b", r"\bmotor (?:is )?vervangen\b"],
+    "en": [r"\breplace(?:d|ment) engine\b", r"\bengine (?:was )?replaced\b"],
+}
+for _lang, _patterns in _ENGINE_REPLACED.items():
+    _LEXICON[_lang]["engine_replaced"] = _patterns
+
 _ANY_LANGUAGE = ("accident_free", "has_accident")
 
 _LANG_BY_COUNTRY = {
@@ -306,7 +321,7 @@ def extract_condition_signals(
         signals["declared_damaged"] = True
     if declared.get("roadworthy") is False:
         signals["not_running"] = True
-    if declared.get("had_accident") is True:
+    if declared.get("had_accident") is True or declared.get("repaired_damage") is True:
         signals["has_accident"] = True
     if declared.get("accident_free") is True:
         signals["accident_free"] = True

@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     # Fichas por turno entre todos los portales: a una por segundo, acaban antes de valorar.
     details_per_run: int = 1500
 
+    # Horas sin ver una oportunidad en las búsquedas para volver a abrir su ficha.
+    recheck_after_hours: int = 48
     # Margen neto mínimo (€) para llamar oportunidad a un coche: por debajo no compensa
     # el trabajo ni el riesgo de equivocarse en el precio.
     # Si cambia, cambiar también el texto de «Solo oportunidades» en `FilterForm.tsx`.
