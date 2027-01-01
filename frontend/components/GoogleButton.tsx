@@ -16,9 +16,18 @@ declare global {
   }
 }
 
-/** Botón oficial de Google. No aparece si el servidor no tiene el acceso configurado. */
-export function GoogleButton({ onSignedIn }: { onSignedIn: () => void }) {
-  const [clientId, setClientId] = useState<string | null>(null);
+/** `undefined` mientras se pregunta al servidor; `null` si no tiene el acceso con Google. */
+export function useGoogleClientId(): string | null | undefined {
+  const [clientId, setClientId] = useState<string | null | undefined>(undefined);
+  useEffect(() => {
+    // Sin respuesta queda el formulario; el servidor decide igualmente qué admite.
+    fetchGoogleClientId().then(setClientId, () => setClientId(null));
+  }, []);
+  return clientId;
+}
+
+/** Botón oficial de Google. */
+export function GoogleButton({ clientId, onSignedIn }: { clientId: string; onSignedIn: () => void }) {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const container = useRef<HTMLDivElement>(null);
@@ -29,13 +38,8 @@ export function GoogleButton({ onSignedIn }: { onSignedIn: () => void }) {
   });
 
   useEffect(() => {
-    // Sin respuesta queda el acceso con contraseña, que no depende de esto.
-    fetchGoogleClientId().then(setClientId).catch(() => {});
-  }, []);
-
-  useEffect(() => {
     const google = window.google?.accounts.id;
-    if (!ready || !clientId || !google || !container.current) return;
+    if (!ready || !google || !container.current) return;
     google.initialize({
       client_id: clientId,
       callback: ({ credential }) => {
@@ -46,7 +50,7 @@ export function GoogleButton({ onSignedIn }: { onSignedIn: () => void }) {
             setError(
               reason instanceof Error && reason.message.startsWith("API 409")
                 ? "Ya hay una cuenta con este email: entra con tu contraseña."
-                : "No se pudo entrar con Google. Inténtalo de nuevo o usa tu contraseña.",
+                : "No se pudo entrar con Google. Inténtalo de nuevo.",
             ),
         );
       },
@@ -56,13 +60,11 @@ export function GoogleButton({ onSignedIn }: { onSignedIn: () => void }) {
     google.renderButton(container.current, { theme: "outline", size: "large", text: "continue_with", locale: "es", width });
   }, [ready, clientId]);
 
-  if (!clientId) return null;
   return (
     <div className="space-y-3">
       <Script src="https://accounts.google.com/gsi/client" onReady={() => setReady(true)} />
       {error && <Notice tone="bad">{error}</Notice>}
       <div ref={container} className="flex min-h-11 w-full justify-center" />
-      <p className="text-center text-sm text-muted">o con tu email</p>
     </div>
   );
 }
