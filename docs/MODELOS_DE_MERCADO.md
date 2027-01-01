@@ -244,6 +244,18 @@ Fuera de España la mejora no está demostrada. Para repetir el entrenamiento:
 el worker vuelve a puntuar todos los anuncios, activos primero. Los que ya no tienen fotos en
 el portal quedan sin nota.
 
+## Precios imposibles
+
+No se enseñan en la web ni valoran a otros; no se borran. La regla está en
+`find_impossible_prices` y usa grupos de al menos 8 anuncios:
+
+- Más de diez veces la mediana de su marca y modelo («999.999 €»).
+- Menos de la décima parte de la mediana de su modelo y año (cuotas y rellenos). Se
+  compara por año para no descartar coches viejos baratos. No se aplica a pujas ni averiados.
+
+Medido el 2027-01-01 sobre 33.233 activos: 16 (8 por arriba y 8 por abajo), ninguno
+oportunidad.
+
 ## Precio máximo de compra y coches metidos a mano
 
 - La ficha de cada anuncio y `/valorar` calculan cuánto pagar como máximo para ganar lo que se

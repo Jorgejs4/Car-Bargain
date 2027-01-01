@@ -165,7 +165,7 @@ export interface ImportDestination {
 export type MarketWarning = "suspicious_price" | "auction" | "new_vehicle_vat" | "unregistered" | "unknown_co2" | "old_tax_rules";
 
 export interface MarketAnalysis {
-  excluded: "problem" | null;
+  excluded: "problem" | "impossible_price" | null;
   markets: Record<string, MarketValue>;
   europe: MarketValue | null;
   /** Países de más barato a más caro. */
