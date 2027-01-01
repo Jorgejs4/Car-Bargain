@@ -9,6 +9,7 @@ comprueba; el modelo solo lee el resumen. Requisito: `pip install playwright pil
 | Esperar despliegues y mirar web y API | `python scripts/agente/publicado.py [sha]` |
 | Revisión diaria de producción | `python scripts/agente/revision.py` (más la consulta que imprime, en Neon) |
 | Prueba diaria como usuario | `python scripts/agente/probar_app.py` y mirar los dos mosaicos |
+| Comprobar un cambio antes de subirlo | `python scripts/verificar.py` |
 | Leer webs con el navegador | `python scripts/agente/ver.py URL... [--sel CSS] [--foto]` |
 
 ## Reglas

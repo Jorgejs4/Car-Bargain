@@ -9,6 +9,11 @@
 - Los modelos que se buscan no están en ninguna lista: los descubre y elige `backend/workers/market_census.py` (ver `docs/SCRAPERS.md` §4). No añadir modelos a mano.
 - Escribe toda documentación nueva en español.
 
+## Probar antes de dar algo por hecho
+
+Todo cambio lleva su prueba automática y pasa `python scripts/verificar.py` antes de subirlo
+(pasos en `.claude/skills/probar-todo/SKILL.md`). La CI lo repite y rechaza código sin pruebas.
+
 ## Herramientas del agente
 
 Antes de navegar, esperar despliegues o revisar producción a mano, usar `scripts/agente/` (ver su README): gasta muchos menos tokens.
