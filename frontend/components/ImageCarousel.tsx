@@ -33,14 +33,14 @@ export function ImageCarousel({ images, alt }: { images: string[]; alt: string }
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [move]);
 
-  if (!count) return <CarImage src={undefined} alt={alt} className="aspect-[4/3] w-full rounded-lg" />;
+  if (!count) return <CarImage src={undefined} sizes="100vw" alt={alt} className="aspect-[4/3] w-full rounded-lg" />;
   const label = `${alt}, foto ${index + 1} de ${count}`;
 
   return (
     <div className="min-w-0 space-y-2">
       <div className="relative overflow-hidden rounded-lg bg-surface">
         <button type="button" onClick={() => dialog.current?.showModal()} aria-label={`Ampliar ${label}`} className="block w-full cursor-zoom-in">
-          <CarImage key={images[index]} src={images[index]} alt={label} className="aspect-[4/3] w-full" />
+          <CarImage key={images[index]} src={images[index]} alt={label} sizes="(min-width: 1024px) 60vw, 100vw" className="aspect-[4/3] w-full" />
         </button>
         {count > 1 && (
           <>
@@ -64,7 +64,7 @@ export function ImageCarousel({ images, alt }: { images: string[]; alt: string }
                 onClick={() => setIndex(i)}
                 className={`block overflow-hidden rounded-sm ${i === index ? "ring-2 ring-link" : "opacity-75 hover:opacity-100"}`}
               >
-                <CarImage src={image} alt="" className="h-14 w-20" />
+                <CarImage src={image} sizes="80px" alt="" className="h-14 w-20" />
               </button>
             </li>
           ))}

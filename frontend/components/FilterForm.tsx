@@ -2,7 +2,8 @@
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useOptimistic, useRef, useState, useTransition, type FormEvent, type ReactNode } from "react";
-import { fetchBrands, fetchModels, fetchVariants, saveSearch } from "@/lib/api";
+import { fetchBrands, fetchModelCounts, fetchModels, fetchVariants, saveSearch, type ModelCount } from "@/lib/api";
+import { parseFilters, parseHomeFilters } from "@/lib/filters";
 import { brandLabel, FUEL_OPTIONS, SELLER_OPTIONS, TRANSMISSION_OPTIONS } from "@/lib/format";
 import { BUYER_OPTIONS, parseBuyer } from "@/lib/buyers";
 import { buttonSecondary, controlClass, Field, linkClass, Notice } from "@/components/ui";
@@ -35,10 +36,34 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
   const onlyDeals = params.get("gangas") !== "no";
   const onlyDropped = params.get("price_dropped") === "true";
   const [open, setOpen] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+
+  // Al plegarse el panel la página encoge: sin esto se queda a media lista.
+  function showResults() {
+    setOpen(false);
+    requestAnimationFrame(() => toggle.current?.scrollIntoView({ block: "start" }));
+  }
   const [brands, setBrands] = useState<string[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [variants, setVariants] = useState<string[]>([]);
+  const [counts, setCounts] = useState<{ key: string; rows: ModelCount[] } | null>(null);
   const { brand, model } = values;
+
+  // Cambiar de marca, modelo, orden o página no cambia las cuentas: no se vuelven a pedir.
+  const countParams = new URLSearchParams(query);
+  for (const key of ["brand", "model", "variant", "sort", "page"]) countParams.delete(key);
+  const countKey = countParams.toString();
+
+  useEffect(() => {
+    const asked = Object.fromEntries(new URLSearchParams(countKey));
+    const filters = mode === "home" ? parseHomeFilters(asked) : parseFilters(asked, "net_margin-desc");
+    let current = true;
+    // Sin cuentas, los desplegables siguen sirviendo.
+    fetchModelCounts(filters, mode === "history")
+      .then((rows) => { if (current) setCounts({ key: countKey, rows }); })
+      .catch(() => {});
+    return () => { current = false; };
+  }, [countKey, mode]);
 
   useEffect(() => {
     fetchBrands().then(setBrands).catch(() => {});
@@ -78,17 +103,24 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
   const activeCount =
     filterKeys.filter((key) => values[key]).length + (mode === "home" && !onlyDeals ? 1 : 0) + (onlyDropped ? 1 : 0);
 
-  const select = (key: FilterKey, label: string, options: { value: string; label: string }[], all: string, disabled = false) => (
+  const select = (key: FilterKey, label: string, options: { value: string; label: string; disabled?: boolean }[], all: string, disabled = false) => (
     <Field label={label}>
       <select className={controlClass} value={values[key]} disabled={disabled} onChange={(e) => set(key, e.target.value)}>
         <option value="">{all}</option>
         {/* La opción elegida debe existir aunque la lista aún no haya llegado. */}
         {values[key] && !options.some((option) => option.value === values[key]) && <option value={values[key]}>{values[key]}</option>}
-        {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        {options.map((option) => <option key={option.value} value={option.value} disabled={option.disabled}>{option.label}</option>)}
       </select>
     </Field>
   );
   const plain = (items: string[]) => items.map((item) => ({ value: item, label: item }));
+  const rows = counts?.key === countKey ? counts.rows : null;
+  // El filtro de modelo busca por trozo de nombre («Polo» incluye «Polo GTI»): se cuenta igual.
+  const counted = (value: string, label: string, matches: (row: ModelCount) => boolean, chosen: string) => {
+    if (!rows) return { value, label };
+    const total = rows.filter(matches).reduce((sum, row) => sum + row.count, 0);
+    return { value, label: `${label} (${total.toLocaleString("es-ES")})`, disabled: !total && value !== chosen };
+  };
   const number = (key: FilterKey, label: string, placeholder: string) => (
     <NumberInput label={label} placeholder={placeholder} value={values[key]} onApply={(value) => set(key, value)} />
   );
@@ -96,6 +128,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
   return (
     <div className="rounded-lg bg-surface">
       <button
+        ref={toggle}
         type="button"
         aria-expanded={open}
         aria-controls="filtros"
@@ -125,8 +158,8 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
         </Field>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1">
-          {select("brand", "Marca", brands.map((item) => ({ value: item, label: brandLabel(item) })), "Todas")}
-          {select("model", "Modelo", plain(brand ? models : []), "Todos", !brand)}
+          {select("brand", "Marca", brands.map((item) => counted(item, brandLabel(item), (row) => row.brand === item.toLowerCase(), brand)), "Todas")}
+          {select("model", "Modelo", (brand ? models : []).map((item) => counted(item, item, (row) => row.brand === brand.toLowerCase() && !!row.model?.includes(item.toLowerCase()), model)), "Todos", !brand)}
           {select("variant", "Versión", plain(model ? variants : []), "Todas", !model)}
           {mode !== "home" && select("region", "País de origen", REGION_OPTIONS, "Toda Europa")}
           <Range legend="Precio (€)">
@@ -154,7 +187,7 @@ function FilterFormInner({ mode }: { mode: FilterMode }) {
         </label>
 
         <div className="flex flex-wrap gap-2">
-          <button type="button" onClick={() => setOpen(false)} className={`${buttonSecondary} flex-1 lg:hidden`}>Ver resultados</button>
+          <button type="button" onClick={showResults} className={`${buttonSecondary} flex-1 lg:hidden`}>Ver resultados</button>
           <button
             type="button"
             onClick={() => apply(Object.fromEntries([...filterKeys, "gangas", "price_dropped"].map((key) => [key, ""])))}

@@ -430,3 +430,27 @@ def test_detail_says_where_else_the_car_is_advertised(committed_session) -> None
 
     assert elsewhere(ads[0]) == ["BE", "FR"]
     assert elsewhere(ads[1]) == ["ES", "FR"]
+
+
+def test_counts_by_brand_and_model_follow_the_other_filters(committed_session) -> None:
+    for i, (brand, model, price, status) in enumerate([
+        ("BMW", "320d", 10000, ListingStatus.ACTIVE),
+        ("Bmw", "320D", 30000, ListingStatus.ACTIVE),
+        ("Audi", "A4", 12000, ListingStatus.ACTIVE),
+        ("Audi", "A4", 12000, ListingStatus.REMOVED),
+    ]):
+        _seed_one(
+            committed_session,
+            vehicle_kwargs={"brand": brand, "model": model},
+            listing_kwargs={"source_listing_id": f"C{i}", "status": status},
+            snapshot_kwargs={"price": price},
+        )
+
+    def counts(query=""):
+        rows = client.get(f"/api/v1/listings/counts{query}").json()
+        return {(r["brand"], r["model"]): r["count"] for r in rows}
+
+    assert counts() == {("bmw", "320d"): 2, ("audi", "a4"): 1}
+    # Marca y modelo elegidos no recortan las cuentas; los demás filtros sí.
+    assert counts("?brand=Audi&model=A4&price_max=20000") == {("bmw", "320d"): 1, ("audi", "a4"): 1}
+    assert counts("?historical=true") == {("bmw", "320d"): 2, ("audi", "a4"): 2}

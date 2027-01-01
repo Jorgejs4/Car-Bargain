@@ -114,3 +114,11 @@ class ListingDetail(ListingListItem):
     import_breakdown: dict | None = None
     market: dict | None = None
     offer: dict | None = None
+
+
+class ModelCount(BaseModel):
+    """Anuncios de una marca y modelo (en minúsculas) con los filtros puestos."""
+
+    brand: str
+    model: str | None
+    count: int

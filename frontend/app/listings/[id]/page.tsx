@@ -14,6 +14,7 @@ import {
 import { StatusBadge } from "@/components/Badge";
 import { ExpandableText } from "@/components/ExpandableText";
 import { FavoriteButton } from "@/components/FavoriteButton";
+import { BackLink } from "@/components/BackLink";
 import { ImageCarousel } from "@/components/ImageCarousel";
 import { ListingPrice } from "@/components/ListingPrice";
 import { OfferCalculator } from "@/components/OfferCalculator";
@@ -63,7 +64,7 @@ export default async function ListingPage({ params, searchParams }: Props) {
   const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador));
   return (
     <Page>
-      <p><Link href="/" className={linkClass}>Volver a oportunidades</Link></p>
+      <p><BackLink /></p>
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(20rem,2fr)]">
         <ImageCarousel images={listing.image_urls ?? []} alt={carName(listing)} />
         <Summary listing={listing} />
