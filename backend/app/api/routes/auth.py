@@ -15,6 +15,7 @@ from app.schemas import (
     UserRead,
 )
 from app.services.auth import (
+    NO_PASSWORD,
     create_access_token,
     find_user,
     get_current_user,
@@ -29,7 +30,6 @@ router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 failed_logins = AttemptLimiter(limit=10, window=15 * 60)  # por cuenta
 registrations = AttemptLimiter(limit=30, window=60 * 60)  # en total
-NO_PASSWORD = "google"  # cuentas creadas con Google: ninguna contraseña coincide
 
 
 def _too_many(limiter: AttemptLimiter, key: str) -> None:
@@ -41,6 +41,10 @@ def _too_many(limiter: AttemptLimiter, key: str) -> None:
 
 @router.post("/register", response_model=AuthResponse, status_code=201)
 def register(payload: RegisterRequest, db: Session = Depends(get_db)) -> AuthResponse:
+    # No se envían emails, así que solo Google puede probar de quién es una dirección. Sin
+    # Google configurado (desarrollo) el registro con contraseña sigue abierto.
+    if settings.google_client_id:
+        raise HTTPException(status_code=403, detail="Las cuentas nuevas se crean con Google")
     email = normalize_email(str(payload.email))
     if find_user(db, email) is not None:
         raise HTTPException(status_code=409, detail="Ya existe una cuenta con ese email")
@@ -89,6 +93,10 @@ def google_login(payload: GoogleLoginRequest, db: Session = Depends(get_db)) -> 
     if user is not None:
         if not identity.owns_email:
             raise HTTPException(status_code=409, detail="Ya hay una cuenta con este email: entra con tu contraseña")
+        # La contraseña pudo ponerla otra persona antes de que llegara quien tiene el correo.
+        if user.password_hash != NO_PASSWORD:
+            user.password_hash = NO_PASSWORD
+            db.commit()
     else:
         if len(identity.email) > 64:  # límite de `user_key`, como en el registro
             raise HTTPException(status_code=422, detail="El email es demasiado largo")
@@ -103,7 +111,7 @@ def google_login(payload: GoogleLoginRequest, db: Session = Depends(get_db)) -> 
             user = find_user(db, identity.email)
         else:
             db.refresh(user)
-    return AuthResponse(access_token=create_access_token(user), user=UserRead.model_validate(user))
+    return AuthResponse(access_token=create_access_token(user, via_google=True), user=UserRead.model_validate(user))
 
 
 @router.get("/me", response_model=UserRead)
