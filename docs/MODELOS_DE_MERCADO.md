@@ -257,7 +257,8 @@ el portal quedan sin nota.
   - `particular`: sin IVA al revender. IRPF sobre la ganancia con la escala del ahorro (19 %
     hasta 6.000 €, 21 % hasta 50.000 €, 23 %, 27 % y 30 %; AEAT, manual del modelo 100 de
     2025), suponiendo que no hay otras ganancias ese año. ITP si compra a un particular: el
-    tipo general de su comunidad (`BUYER_REGION`; vacío, 4 %). Revender de forma habitual es
+    tipo general de su comunidad (se elige en la web; lo publicado usa `BUYER_REGION`, por
+    defecto Andalucía). Revender de forma habitual es
     actividad económica y obliga a darse de alta.
   - `professional` (con NIF-IVA) y `professional_no_vat_id`: IVA en la reventa. Si el vendedor
     extranjero es profesional se toma el peor entre REBU y régimen general (DGT V1919-23: si
@@ -265,6 +266,9 @@ el portal quedan sin nota.
   - ITP: Hacienda, «Tributación autonómica. Medidas 2026», capítulo I, y páginas de Madrid,
     Aragón, Andalucía y Murcia. Sin confirmar: Baleares, Navarra, País Vasco, Ceuta y
     Melilla (se usa el 4 %), y que se aplique a un coche comprado fuera.
+  - La comunidad también cambia el impuesto de matriculación desde 200 g/km de CO₂ (o sin
+    acreditar): 16 % en Asturias, Cataluña, Baleares y C. Valenciana, 15,9 % en Murcia, 15 %
+    en Cantabria y 14,75 % en el resto (Hacienda, mismo documento, p. 33).
   - No modelado: cuotas fijas de coches viejos (Aragón, Murcia y otras), 8 % de Andalucía
     por encima de 15 CV fiscales y demás tipos especiales, y la tabla de valores de Hacienda
     como base mínima.
