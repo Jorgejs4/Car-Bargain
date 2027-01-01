@@ -1,11 +1,13 @@
 import Link from "next/link";
 import { unstable_cache } from "next/cache";
+import { cookies } from "next/headers";
 import { fetchDataDate, fetchListings } from "@/lib/api";
 import { ClientListings } from "@/components/ClientListings";
 import { DataDate } from "@/components/DataDate";
 import { ListingResults } from "@/components/ListingResults";
 import { ListingsLayout } from "@/components/ListingsLayout";
 import { EmptyState } from "@/components/ui";
+import { parseRegion, REGION_COOKIE } from "@/lib/regions";
 import { homeRegion, parseHomeFilters, regionHref, type SearchParams } from "@/lib/filters";
 
 export const dynamic = "force-dynamic";
@@ -22,7 +24,8 @@ const cachedDataDate = unstable_cache(fetchDataDate, ["data-date"], { revalidate
 
 export default async function Home({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const params = await searchParams;
-  const filters = parseHomeFilters(params);
+  const buyerRegion = parseRegion((await cookies()).get(REGION_COOKIE)?.value);
+  const filters = { ...parseHomeFilters(params), buyer_region: buyerRegion };
   const region = homeRegion(params);
   const [data, dataDate] = await Promise.all([
     fetchListings(filters).catch(() => null),

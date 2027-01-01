@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
+import { cookies } from "next/headers";
+import { parseRegion, REGION_COOKIE } from "@/lib/regions";
 import {
   fetchListingDetail,
   type ListingDetail,
@@ -20,6 +22,7 @@ import { ListingPrice } from "@/components/ListingPrice";
 import { OfferCalculator } from "@/components/OfferCalculator";
 import { BUYERS, parseBuyer, type Buyer } from "@/lib/buyers";
 import { Plate } from "@/components/Plate";
+import { PriceConfidence } from "@/components/PriceConfidence";
 import { PriceChart } from "@/components/PriceChart";
 import { buttonPrimary, DataList, DataRow, linkClass, Notice, Page, Panel, Tag } from "@/components/ui";
 import { ResaleMargin } from "@/components/ResaleMargin";
@@ -43,25 +46,30 @@ import { VehicleSpecs } from "@/components/VehicleSpecs";
 export const dynamic = "force-dynamic";
 
 // `generateMetadata` y la página comparten una sola petición.
-const loadListing = cache(async (id: string, buyer?: Buyer): Promise<ListingDetail> => {
+const loadListing = cache(async (id: string, buyer?: Buyer, region?: string): Promise<ListingDetail> => {
   if (!/^\d+$/.test(id)) notFound();
   try {
-    return await fetchListingDetail(Number(id), buyer);
+    return await fetchListingDetail(Number(id), buyer, region);
   } catch (error) {
     if (error instanceof Error && error.message.includes("API 404")) notFound();
     throw error;
   }
 });
 
+async function chosenRegion() {
+  return parseRegion((await cookies()).get(REGION_COOKIE)?.value);
+}
+
 type Props = { params: Promise<{ id: string }>; searchParams: Promise<{ comprador?: string }> };
 
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
-  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador));
+  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador), await chosenRegion());
   return { title: `${carName(listing)}, ${fmtMoney(listing.price, listing.currency)}` };
 }
 
 export default async function ListingPage({ params, searchParams }: Props) {
-  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador));
+  const region = await chosenRegion();
+  const listing = await loadListing((await params).id, parseBuyer((await searchParams).comprador), region);
   return (
     <Page>
       <p><BackLink /></p>
@@ -73,6 +81,7 @@ export default async function ListingPage({ params, searchParams }: Props) {
         <Panel title="Precio máximo de compra">
           <OfferCalculator
             key={`${listing.id}-${listing.buyer}`}
+            region={region}
             terms={{ ...listing.offer, buyer: listing.buyer }}
             askingPrice={listing.price}
             privateSeller={listing.seller_type === "private"}
@@ -203,8 +212,13 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
   const values = [...analysis.cheapest.map((c) => analysis.markets[c].value), analysis.europe?.value ?? 0];
   const highest = Math.max(...values);
   const breakdown = listing.import_breakdown;
+  // Manda el precio de venta en España; sin él, el del país del anuncio.
+  const main = ["ES", listing.country].find((code) => code && analysis.markets[code]) ?? null;
+  const explained = main ? analysis.markets[main] : analysis.europe;
 
   return (
+    <>
+    {explained && <PriceConfidence key={listing.id} listingId={listing.id} country={main} market={explained} />}
     <div className="grid items-start gap-6 lg:grid-cols-2">
       <Panel title="Valor por país">
         <ul className="space-y-4">
@@ -285,6 +299,7 @@ function MarketSections({ listing }: { listing: ListingDetail }) {
         )}
       </Panel>
     </div>
+    </>
   );
 }
 

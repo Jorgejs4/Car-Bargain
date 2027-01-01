@@ -1,6 +1,12 @@
 """Margen neto según quién compra."""
 
-from app.engines.resale_costs import BUYERS, estimate_resale
+from app.engines.import_costs import estimate_import
+from app.engines.resale_costs import (
+    BUYERS,
+    current_rules,
+    estimate_resale,
+    income_tax_on,
+)
 from app.main import app
 from app.models import Listing
 from fastapi.testclient import TestClient
@@ -64,3 +70,51 @@ def test_the_api_filters_and_sorts_by_the_chosen_buyer(committed_session) -> Non
     assert ids("professional_no_vat_id") == []
     detail = client.get(f"/api/v1/listings/{listing.id}", params={"buyer": "professional"}).json()
     assert detail["net_margin"] == 900
+
+
+def test_transfer_tax_depends_on_the_buyer_region() -> None:
+    assert _total("particular", private_seller=True, region="GA").transfer_tax == 1_120
+    assert _total("particular", private_seller=True, region="??").transfer_tax == 560
+
+
+def test_income_tax_follows_the_savings_scale() -> None:
+    scale = current_rules().income_tax_scale
+    assert income_tax_on(-500, scale) == 0
+    assert income_tax_on(6_000, scale) == 1_140
+    assert income_tax_on(50_000, scale) == 10_380
+    assert income_tax_on(310_000, scale) == 74_880
+
+
+def test_the_region_changes_the_published_figures(committed_session) -> None:
+    listing = helpers.make_listing(committed_session, vehicle=helpers.make_vehicle(committed_session), country="DE")
+    listing.seller_type = "private"
+    listing.net_margin = 2_000
+    listing.cross_border_margin = 3_000
+    listing.estimated_import_cost = 1_000
+    listing.total_cost_es = 11_000
+    listing.predicted_price_es = 14_000
+    listing.market_analysis = {"regions": {"CT": {"particular": 300, "import_cost": 1_125}}}
+    helpers.make_snapshot(committed_session, listing, price=10_000)
+    committed_session.commit()
+
+    def row(region):
+        items = client.get("/api/v1/listings", params={"buyer_region": region}).json()["items"]
+        return items[0]
+
+    assert (row("MD")["net_margin"], row("MD")["total_cost_es"]) == (2_000, 11_000)
+    catalonia = row("CT")
+    assert (catalonia["net_margin"], catalonia["total_cost_es"], catalonia["cross_border_margin"]) == (
+        300,
+        11_125,
+        2_875,
+    )
+    assert client.get("/api/v1/listings", params={"buyer_region": "CT", "min_net_margin": 500}).json()["total"] == 0
+
+
+def test_a_high_emission_car_pays_more_to_register_in_some_regions() -> None:
+    def tax(region):
+        return estimate_import(
+            source_country="DE", target_country="ES", price_eur=10_000, co2_g_km=210, region=region
+        ).registration_tax
+
+    assert (tax("AN"), tax("CT"), tax("")) == (1_475, 1_600, 1_475)

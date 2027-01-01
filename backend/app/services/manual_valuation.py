@@ -20,11 +20,11 @@ from app.services.normalization import normalize_identity
 
 # Aprender un modelo cuesta memoria y algún segundo: de uno en uno y guardando el último.
 _CACHE_SECONDS = 900
-_lock = threading.Lock()
+lock = threading.Lock()
 _cached: tuple[tuple[str, str], float, MarketModels] | None = None
 
 
-def _models(session: Session, key: tuple[str, str]) -> MarketModels:
+def market_models(session: Session, key: tuple[str, str]) -> MarketModels:
     global _cached
     if _cached and _cached[0] == key and time.monotonic() - _cached[1] < _CACHE_SECONDS:
         return _cached[2]
@@ -93,8 +93,8 @@ def value_car(
         # El precio que se busca es el de un profesional.
         seller_type="dealer",
     )
-    with _lock:
-        models = _models(session, (row.brand, row.model))
+    with lock:
+        models = market_models(session, (row.brand, row.model))
         analysis = analyze(_as_usual(row, models.pool(row.brand, row.model)), models)
     if price is None:
         # Sin precio no hay nada que comparar con el mercado.

@@ -42,13 +42,48 @@ def test_creates_one_account_without_password(committed_session, monkeypatch) ->
     assert client.post("/api/v1/auth/login", json=body).status_code == 401
 
 
+def _password_account(monkeypatch, body) -> str:
+    """Cuenta anterior a Google: se registra con el acceso sin configurar."""
+    monkeypatch.setattr(settings, "google_client_id", None)
+    response = client.post("/api/v1/auth/register", json=body)
+    assert response.status_code == 201
+    monkeypatch.setattr(settings, "google_client_id", "id-de-prueba")
+    return response.json()["access_token"]
+
+
+def _me(token: str) -> int:
+    return client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"}).status_code
+
+
+def test_new_accounts_only_with_google(committed_session) -> None:
+    body = {"email": "ajeno@empresa.com", "password": "correcta-123"}
+    assert client.post("/api/v1/auth/register", json=body).status_code == 403
+    assert client.post("/api/v1/auth/login", json=body).status_code == 401
+
+
+def test_google_owner_takes_the_account_back(committed_session, monkeypatch) -> None:
+    body = {"email": "ana@gmail.com", "password": "correcta-123"}
+    old = _password_account(monkeypatch, body)
+    assert _me(old) == 200
+
+    _claims(monkeypatch, email="ana@gmail.com")
+    entered = _enter()
+    assert entered.status_code == 200
+    assert _me(entered.json()["access_token"]) == 200
+    assert _me(old) == 401
+    assert client.post("/api/v1/auth/login", json=body).status_code == 401
+
+
 @pytest.mark.parametrize(("extra", "code"), [({}, 409), ({"hd": "empresa.com"}, 200)])
 def test_existing_account_needs_google_to_own_the_email(committed_session, monkeypatch, extra, code) -> None:
     body = {"email": "ana@empresa.com", "password": "correcta-123"}
-    assert client.post("/api/v1/auth/register", json=body).status_code == 201
+    old = _password_account(monkeypatch, body)
     _claims(monkeypatch, email="ana@empresa.com", **extra)
     assert _enter().status_code == code
-    assert client.post("/api/v1/auth/login", json=body).status_code == 200
+    # Si Google no responde del correo, la cuenta queda como estaba.
+    kept = 200 if code == 409 else 401
+    assert _me(old) == kept
+    assert client.post("/api/v1/auth/login", json=body).status_code == kept
 
 
 def test_rejects_bad_tokens(committed_session, monkeypatch) -> None:

@@ -17,8 +17,12 @@ venta; con NIF-IVA se compra a cambio sin el IVA de origen. Los anuncios no dice
 régimen está cada vendedor, así que se supone el peor de los dos.
 
 El margen de un profesional es antes del IRPF o del impuesto de sociedades. Preparación,
-garantía y publicidad son importes orientativos. El ITP depende de la comunidad autónoma
-(del 3 al 8 %): se usa el 4 %.
+garantía y publicidad son importes orientativos.
+
+El ITP es el tipo general de la comunidad de quien compra (`TRANSFER_TAX`). No se modelan
+las cuotas fijas de coches viejos ni los tipos especiales por potencia o etiqueta, ni que
+Hacienda use su tabla de valores si supera al precio. El IRPF es la escala del ahorro,
+suponiendo que no hay otras ganancias del ahorro ese año.
 """
 
 from dataclasses import asdict, dataclass
@@ -33,12 +37,40 @@ BUYERS = (PARTICULAR, PROFESSIONAL, PROFESSIONAL_NO_VAT_ID)
 ORIGIN_VAT = {"DE": 0.19, "FR": 0.20, "IT": 0.22, "NL": 0.21, "BE": 0.21, "AT": 0.20, "LU": 0.17}
 
 
+# Tipo general de ITP de un coche usado por comunidad: (nombre, tipo, visto en fuente
+# oficial). Fuentes, consultadas el 1 de enero de 2027: Hacienda, «Tributación autonómica.
+# Medidas 2026», capítulo I (pp. 24-29), y las páginas de Madrid, Aragón, Andalucía y
+# Murcia sobre compraventa de vehículos. Las no vistas usan el tipo estatal, el 4 %.
+TRANSFER_TAX: dict[str, tuple[str, float, bool]] = {
+    "AN": ("Andalucía", 0.04, True),
+    "AR": ("Aragón", 0.04, True),
+    "AS": ("Asturias", 0.04, True),
+    "IB": ("Illes Balears", 0.04, False),
+    "CN": ("Canarias", 0.055, True),
+    "CB": ("Cantabria", 0.06, True),
+    "CM": ("Castilla-La Mancha", 0.06, True),
+    "CL": ("Castilla y León", 0.05, True),
+    "CT": ("Cataluña", 0.05, True),
+    "CE": ("Ceuta", 0.04, False),
+    "VC": ("Comunitat Valenciana", 0.06, True),
+    "EX": ("Extremadura", 0.06, True),
+    "GA": ("Galicia", 0.08, True),
+    "RI": ("La Rioja", 0.04, True),
+    "MD": ("Madrid", 0.04, True),
+    "ML": ("Melilla", 0.04, False),
+    "MC": ("Murcia", 0.04, True),
+    "NC": ("Navarra", 0.04, False),
+    "PV": ("País Vasco", 0.04, False),
+}
+STATE_TRANSFER_TAX = 0.04
+
+
 @dataclass(frozen=True)
 class ResaleRules:
     version: str
     vat_rate: float
-    transfer_tax_rate: float  # ITP al comprar a un particular
-    income_tax_rate: float  # primer tramo del ahorro del IRPF
+    # Escala del ahorro del IRPF: (hasta cuánto, tipo); el último tramo no tiene tope.
+    income_tax_scale: tuple[tuple[float | None, float], ...]
     preparation: float  # limpieza, revisión y puesta a punto
     warranty: float  # reserva media para averías durante la garantía legal
     selling: float  # anuncios y cambio de titularidad
@@ -46,10 +78,12 @@ class ResaleRules:
 
 _RULES: dict[int, ResaleRules] = {
     2026: ResaleRules(
-        version="ES_2026",
+        version="ES_2026_2",
         vat_rate=0.21,
-        transfer_tax_rate=0.04,
-        income_tax_rate=0.19,
+        # AEAT, Manual del modelo 100 de 2025, apartado 8.4.4 (estatal más autonómica).
+        income_tax_scale=(
+            (6_000.0, 0.19), (50_000.0, 0.21), (200_000.0, 0.23), (300_000.0, 0.27), (None, 0.30),
+        ),
         preparation=250.0,
         warranty=350.0,
         selling=150.0,
@@ -85,6 +119,20 @@ def current_rules() -> ResaleRules:
     return _RULES[min(datetime.now(timezone.utc).year, max(_RULES))]
 
 
+def transfer_tax_rate(region: str) -> float:
+    """ITP de la comunidad; sin comunidad, el tipo estatal."""
+    return TRANSFER_TAX[region][1] if region in TRANSFER_TAX else STATE_TRANSFER_TAX
+
+
+def income_tax_on(gain: float, scale: tuple[tuple[float | None, float], ...]) -> float:
+    tax, lower = 0.0, 0.0
+    for upper, rate in scale:
+        top = gain if upper is None else min(gain, upper)
+        tax += max(top - lower, 0.0) * rate
+        lower = upper or lower
+    return tax
+
+
 def estimate_resale(
     *,
     sale_price: float,
@@ -93,6 +141,7 @@ def estimate_resale(
     country: str = "ES",
     private_seller: bool = False,
     import_cost: float = 0.0,
+    region: str = "",
 ) -> ResaleCosts:
     """Costes, además de la compra y la importación, de comprar y vender en España."""
     rules = current_rules()
@@ -114,11 +163,12 @@ def estimate_resale(
         )
 
     if buyer == PARTICULAR:
-        transfer_tax = purchase_price * rules.transfer_tax_rate if private_seller else 0.0
+        transfer_tax = purchase_price * transfer_tax_rate(region) if private_seller else 0.0
         # En la ganancia se descuentan la compra, sus impuestos y los gastos de vender.
         gain = sale_price - purchase_price - import_cost - transfer_tax - rules.selling
         return costs(
-            warranty=0.0, transfer_tax=transfer_tax, income_tax=max(gain, 0.0) * rules.income_tax_rate
+            warranty=0.0, transfer_tax=transfer_tax,
+            income_tax=income_tax_on(gain, rules.income_tax_scale),
         )
     margin_scheme = costs(vat=on_margin)
     if origin_vat is None:

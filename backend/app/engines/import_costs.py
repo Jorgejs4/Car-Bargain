@@ -118,6 +118,7 @@ def estimate_import(
     year: int | None = None,
     power_kw: float | None = None,
     weight_kg: float | None = None,
+    region: str = "",
     today: date | None = None,
 ) -> ImportEstimate | None:
     """Coste de importar un coche a `target_country`; `None` si falta un dato."""
@@ -134,7 +135,8 @@ def estimate_import(
         transport = tax = inspection = fees = 0.0
     else:
         car = TaxedCar(
-            price=price_eur, year=year, co2_g_km=co2_g_km, fuel=fuel, power_kw=power_kw, weight_kg=weight_kg
+            price=price_eur, year=year, co2_g_km=co2_g_km, fuel=fuel, power_kw=power_kw, weight_kg=weight_kg,
+            region=region,
         )
         tax = rules.tax(car, today)
         if tax is None:

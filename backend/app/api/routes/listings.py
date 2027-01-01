@@ -14,11 +14,13 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import require_internal_key
 from app.db.session import get_db, get_read_db
+from app.engines.resale_costs import TRANSFER_TAX
 from app.models import Listing, ListingEvent, ListingEventType, ListingStatus
 from app.schemas import ListingDetail, ListingListItem
+from app.schemas.comparables import Comparables
 from app.schemas.listing import ModelCount
 from app.schemas.pagination import Page
-from app.services import listings_query
+from app.services import comparables, listings_query
 
 Buyer = Literal["particular", "professional", "professional_no_vat_id"]
 
@@ -52,6 +54,7 @@ def listing_filters(
         False, description="Solo coches cuyo margen neto llega al mínimo configurado"
     ),
     buyer: Buyer | None = Query(None, description="Perfil de comprador con el que calcular el margen neto"),
+    buyer_region: str | None = Query(None, max_length=2, description="Comunidad de quien compra"),
     min_days_on_sale: int | None = Query(None, ge=0, description="Días mínimos a la venta"),
     price_dropped: bool = Query(False, description="Solo anuncios que han bajado de precio"),
     is_historical: bool | None = Query(None, description="Solo históricos (Wayback) o solo live; por defecto se filtran históricos en ACTIVE"),
@@ -84,6 +87,7 @@ def listing_filters(
         "min_net_margin": min_net_margin,
         "only_opportunities": only_opportunities,
         "buyer": buyer,
+        "buyer_region": buyer_region if buyer_region in TRANSFER_TAX else None,
         "min_days_on_sale": min_days_on_sale,
         "price_dropped": price_dropped,
         "is_historical": is_historical,
@@ -167,12 +171,25 @@ def listing_counts(
 
 @router.get("/{listing_id}", response_model=ListingDetail, summary="Detalle de un listing")
 def get_listing(
-    listing_id: int, buyer: Buyer | None = Query(None), db: Session = Depends(get_read_db)
+    listing_id: int,
+    buyer: Buyer | None = Query(None),
+    buyer_region: str | None = Query(None, max_length=2),
+    db: Session = Depends(get_read_db),
 ) -> ListingDetail:
-    detail = listings_query.get_listing_detail(db, listing_id, buyer)
+    detail = listings_query.get_listing_detail(
+        db, listing_id, buyer, buyer_region if buyer_region in TRANSFER_TAX else None
+    )
     if detail is None:
         raise HTTPException(status_code=404, detail="Listing no encontrado")
     return ListingDetail.model_validate(detail)
+
+
+@router.get("/{listing_id}/comparables", response_model=Comparables, summary="Coches comparados")
+def get_comparables(listing_id: int, db: Session = Depends(get_read_db)) -> dict:
+    found = comparables.listing_comparables(db, listing_id)
+    if found is None:
+        raise HTTPException(status_code=404, detail="Listing no encontrado")
+    return found
 
 
 @router.patch(

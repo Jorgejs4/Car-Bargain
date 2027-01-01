@@ -144,7 +144,11 @@ modelo no recorren todo el portal.
    `http://localhost:3000`. No hacen falta URI de redirección ni el secreto del cliente.
 3. Poner el ID de cliente en la variable `GOOGLE_CLIENT_ID` de la API en Northflank.
 
-Sin la variable, el botón no aparece y el acceso con contraseña sigue igual.
+Con la variable, las cuentas nuevas solo se crean con Google: la aplicación no envía emails y
+no podría comprobar de quién es una dirección. Las cuentas con contraseña siguen entrando; si su
+dueño entra con Google (Gmail o Workspace), la cuenta pasa a ser solo de Google y caducan las
+sesiones abiertas con la contraseña. Sin la variable, el botón no aparece y el registro con
+contraseña queda abierto.
 
 ## Vercel: la web
 

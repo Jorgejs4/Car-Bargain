@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { readRegion } from "@/lib/region";
 import { useEffect, useState } from "react";
 import { fetchFavorites, fetchListingDetail, type ListingDetail } from "@/lib/api";
 import { ListingList } from "@/components/ListingResults";
@@ -22,7 +23,7 @@ function Favorites() {
   useEffect(() => {
     fetchFavorites()
       // Un anuncio que ya no exista no debe ocultar los demás.
-      .then((favorites) => Promise.allSettled(favorites.map((item) => fetchListingDetail(item.listing_id))))
+      .then((favorites) => Promise.allSettled(favorites.map((item) => fetchListingDetail(item.listing_id, undefined, readRegion()))))
       .then((results) => setItems(results.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []))))
       .catch(() => setError(true));
   }, []);
