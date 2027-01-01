@@ -36,7 +36,7 @@ from statistics import median
 
 import numpy as np
 from scrapers.base.fuel import refine_fuel
-from sqlalchemy import Text, case, cast, func, or_, select, update
+from sqlalchemy import Text, case, cast, func, or_, select, tuple_, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -422,6 +422,10 @@ class MarketModels:
             >= _MIN_PHOTO_REFERENCES
         }
 
+    def pool(self, brand: str, model: str) -> list[MarketRow]:
+        """Anuncios que sirven de comparables para un modelo."""
+        return self._pool.get((brand, model), [])
+
     def photo_effect(self, row: MarketRow) -> float | None:
         """Cuánto suben o bajan las fotos el valor frente a la mediana de su modelo."""
         learned = self._learned_prices(row)
@@ -612,13 +616,14 @@ _AUCTION_PATTERN = r"\m(auction|veiling|subasta|asta|ench[eè]res?|versteigerung
 _OWN_FIELDS = ("fuel", "transmission", "power_kw", "co2_g_km")
 
 
-def fetch_market_rows(session: Session) -> list[MarketRow]:
+def fetch_market_rows(session: Session, vehicles: list[tuple[str, str]] | None = None) -> list[MarketRow]:
     """Anuncios vivos con su último precio, en una sola consulta.
 
     Solo pide los datos que usa el modelo: el plan gratuito de Neon limita el tráfico.
+    Con `vehicles` (marca y modelo tal como están guardados) trae solo esos.
     """
     raw = ListingSnapshot.raw_data
-    latest = (
+    newest = (
         select(
             ListingSnapshot.listing_id,
             ListingSnapshot.price,
@@ -635,8 +640,17 @@ def fetch_market_rows(session: Session) -> list[MarketRow]:
             ListingSnapshot.scraped_at.desc(),
             ListingSnapshot.id.desc(),
         )
-        .subquery()
     )
+    if vehicles is not None:
+        # Dentro de la subconsulta: así no recorre las instantáneas de toda la base.
+        newest = newest.where(
+            ListingSnapshot.listing_id.in_(
+                select(Listing.id)
+                .join(Vehicle, Vehicle.id == Listing.vehicle_id)
+                .where(tuple_(Vehicle.brand, Vehicle.model).in_(vehicles))
+            )
+        )
+    latest = newest.subquery()
     text, photos = Listing.text_signals, Listing.photo_signals
     oldest = datetime.now(timezone.utc) - MAX_COMPARABLE_AGE
     query = (

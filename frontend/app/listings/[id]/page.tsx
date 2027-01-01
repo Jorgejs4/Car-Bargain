@@ -16,6 +16,7 @@ import { ExpandableText } from "@/components/ExpandableText";
 import { FavoriteButton } from "@/components/FavoriteButton";
 import { ImageCarousel } from "@/components/ImageCarousel";
 import { ListingPrice } from "@/components/ListingPrice";
+import { OfferCalculator } from "@/components/OfferCalculator";
 import { Plate } from "@/components/Plate";
 import { PriceChart } from "@/components/PriceChart";
 import { buttonPrimary, DataList, DataRow, linkClass, Notice, Page, Panel, Tag } from "@/components/ui";
@@ -66,6 +67,11 @@ export default async function ListingPage({ params }: Props) {
         <ImageCarousel images={listing.image_urls ?? []} alt={carName(listing)} />
         <Summary listing={listing} />
       </div>
+      {listing.offer && (
+        <Panel title="Precio máximo de compra">
+          <OfferCalculator key={listing.id} terms={listing.offer} askingPrice={listing.price} privateSeller={listing.seller_type === "private"} />
+        </Panel>
+      )}
       {!listing.is_historical && <MarketSections listing={listing} />}
       <div className="grid items-start gap-6 lg:grid-cols-2">
         <div className="space-y-6">

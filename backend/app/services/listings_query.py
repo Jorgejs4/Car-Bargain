@@ -14,6 +14,7 @@ from sqlalchemy import Float, Integer, asc, case, cast, desc, func, or_, select,
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.config import settings
+from app.engines.offer import offer_terms
 from app.models import Listing, ListingSnapshot, ListingStatus, Vehicle
 from app.schemas.listing_event import ListingEventRead
 from app.schemas.listing_snapshot import ListingSnapshotRead
@@ -454,6 +455,14 @@ def get_listing_detail(session: Session, listing_id: int) -> dict | None:
     ]
 
     data["market_analysis"] = listing.market_analysis
+    if listing.country and not listing.is_historical:
+        data["offer"] = offer_terms(
+            sale_price=listing.predicted_price_es,
+            country=listing.country,
+            co2_g_km=float(own["co2_g_km"]) if own["co2_g_km"] is not None else None,
+            fuel=own["fuel"],
+            year=int(own["year"]) if own["year"] is not None else None,
+        )
     data["also_listed_in"] = _also_listed_in(session, listing)
 
     # Import breakdown para listings no-ES
