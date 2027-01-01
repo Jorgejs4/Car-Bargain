@@ -15,5 +15,7 @@ rapidfuzz>=3.14
 numpy>=2.0
 # kombu lo importa para hablar con Redis y no lo declara como dependencia.
 packaging>=24
+# Entrar con Google: comprueba la firma del token que entrega su botón.
+google-auth[requests]>=2.35
 # Avisos al móvil (Web Push).
 pywebpush>=2.0

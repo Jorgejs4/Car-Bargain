@@ -21,6 +21,14 @@ class LoginRequest(RegisterRequest):
     pass
 
 
+class GoogleLoginRequest(BaseModel):
+    credential: str = Field(min_length=1, max_length=4096)
+
+
+class GoogleConfig(BaseModel):
+    client_id: str | None
+
+
 class UserRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

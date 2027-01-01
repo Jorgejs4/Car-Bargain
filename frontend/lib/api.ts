@@ -448,6 +448,18 @@ export async function register(email: string, password: string): Promise<AuthRes
   return result;
 }
 
+export async function fetchGoogleClientId(): Promise<string | null> {
+  return (await getJson<{ client_id: string | null }>("/api/v1/auth/google")).client_id;
+}
+
+export async function loginWithGoogle(credential: string): Promise<AuthResponse> {
+  const result = await getJson<AuthResponse>("/api/v1/auth/google", {
+    method: "POST", body: JSON.stringify({ credential }), headers: { "Content-Type": "application/json" },
+  });
+  setToken(result.access_token);
+  return result;
+}
+
 export async function fetchMe(): Promise<AuthUser> {
   return getJson<AuthUser>("/api/v1/auth/me");
 }

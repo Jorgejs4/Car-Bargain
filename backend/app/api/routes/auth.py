@@ -1,10 +1,19 @@
 from fastapi import APIRouter, Depends, HTTPException, status
+from google.auth.exceptions import GoogleAuthError, TransportError
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db.session import get_db
 from app.models import User
-from app.schemas import AuthResponse, LoginRequest, RegisterRequest, UserRead
+from app.schemas import (
+    AuthResponse,
+    GoogleConfig,
+    GoogleLoginRequest,
+    LoginRequest,
+    RegisterRequest,
+    UserRead,
+)
 from app.services.auth import (
     create_access_token,
     find_user,
@@ -13,12 +22,14 @@ from app.services.auth import (
     normalize_email,
     verify_password,
 )
+from app.services.google_auth import verify_credential
 from app.services.rate_limit import AttemptLimiter
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
 failed_logins = AttemptLimiter(limit=10, window=15 * 60)  # por cuenta
 registrations = AttemptLimiter(limit=30, window=60 * 60)  # en total
+NO_PASSWORD = "google"  # cuentas creadas con Google: ninguna contraseña coincide
 
 
 def _too_many(limiter: AttemptLimiter, key: str) -> None:
@@ -55,6 +66,43 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
         failed_logins.add(email)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Email o contraseña incorrectos")
     failed_logins.clear(email)
+    return AuthResponse(access_token=create_access_token(user), user=UserRead.model_validate(user))
+
+
+@router.get("/google", response_model=GoogleConfig)
+def google_config() -> GoogleConfig:
+    return GoogleConfig(client_id=settings.google_client_id or None)
+
+
+@router.post("/google", response_model=AuthResponse)
+def google_login(payload: GoogleLoginRequest, db: Session = Depends(get_db)) -> AuthResponse:
+    if not settings.google_client_id:
+        raise HTTPException(status_code=404, detail="El acceso con Google no está activado")
+    try:
+        identity = verify_credential(payload.credential)
+    except TransportError as exc:
+        raise HTTPException(status_code=503, detail="Google no responde. Inténtalo de nuevo.") from exc
+    except (ValueError, GoogleAuthError) as exc:
+        raise HTTPException(status_code=401, detail="Google no ha confirmado tu identidad") from exc
+
+    user = find_user(db, identity.email)
+    if user is not None:
+        if not identity.owns_email:
+            raise HTTPException(status_code=409, detail="Ya hay una cuenta con este email: entra con tu contraseña")
+    else:
+        if len(identity.email) > 64:  # límite de `user_key`, como en el registro
+            raise HTTPException(status_code=422, detail="El email es demasiado largo")
+        _too_many(registrations, "all")
+        registrations.add("all")
+        user = User(email=identity.email, password_hash=NO_PASSWORD)
+        db.add(user)
+        try:
+            db.commit()
+        except IntegrityError:  # dos entradas a la vez con la misma cuenta
+            db.rollback()
+            user = find_user(db, identity.email)
+        else:
+            db.refresh(user)
     return AuthResponse(access_token=create_access_token(user), user=UserRead.model_validate(user))
 
 

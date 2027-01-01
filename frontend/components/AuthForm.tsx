@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
+import { GoogleButton } from "@/components/GoogleButton";
 import { buttonPrimary, controlClass, Field, linkClass, Notice, Page, PageHeader } from "@/components/ui";
 import { returnPath } from "@/lib/session";
 
@@ -28,13 +29,17 @@ export function AuthForm({
   const [password, setPassword] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "error" | "limited">("idle");
 
+  function enter() {
+    router.push(returnPath());
+    router.refresh();
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setState("sending");
     try {
       await onSubmit(email, password);
-      router.push(returnPath());
-      router.refresh();
+      enter();
     } catch (error) {
       setState(error instanceof Error && error.message.startsWith("API 429") ? "limited" : "error");
     }
@@ -44,6 +49,7 @@ export function AuthForm({
     <Page width="form">
       <PageHeader title={title}>{intro}</PageHeader>
       <form onSubmit={submit} className="space-y-5 rounded-lg bg-surface p-6">
+        <GoogleButton onSignedIn={enter} />
         {state === "error" && <Notice tone="bad">{errorText}</Notice>}
         {state === "limited" && <Notice tone="warn">Demasiados intentos. Espera unos minutos y vuelve a probar.</Notice>}
         <Field label="Email">
