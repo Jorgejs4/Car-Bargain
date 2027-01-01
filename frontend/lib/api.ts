@@ -131,6 +131,8 @@ export interface ListingDetail extends ListingListItem {
   import_breakdown: ImportBreakdown | null;
   market_analysis: MarketAnalysis | null;
   market: MarketStats | null;
+  /** Datos de partida del precio máximo de compra; no viene en los históricos. */
+  offer?: OfferTerms | null;
   /** Otros países donde se anuncia este mismo coche. */
   also_listed_in: { country: string; id: number; url: string | null }[];
 }
@@ -565,4 +567,45 @@ export async function setSearchAlerts(id: number, notify: boolean): Promise<Save
 
 export async function deleteSavedSearch(id: number): Promise<void> {
   await getJson(`/api/v1/users/me/saved-searches/${id}`, { method: "DELETE" });
+}
+
+export type CostName = "transport" | "inspection" | "fees" | "preparation" | "warranty" | "selling";
+
+export interface OfferTerms {
+  /** País donde se compra. */
+  country: string;
+  /** Venta prudente en España; null si no hay datos para fiarse. */
+  sale_price: number | null;
+  target_profit: number;
+  /** Impuesto de matriculación como fracción del precio de compra. */
+  registration_tax_rate: number;
+  vat_rate: number;
+  /** IVA del país de compra; null si el régimen del vendedor no cambia la cuenta. */
+  origin_vat_rate: number | null;
+  costs: Record<CostName, number>;
+}
+
+export interface ValuationRequest {
+  brand: string;
+  model: string;
+  year: number;
+  mileage: number;
+  fuel: string;
+  country: string;
+  price?: number;
+  version?: string;
+  transmission: string;
+  power_kw: number;
+  co2_g_km?: number;
+}
+
+export interface ValuationResult {
+  analysis: MarketAnalysis;
+  offer: OfferTerms;
+}
+
+export async function valueCar(car: ValuationRequest): Promise<ValuationResult> {
+  return getJson<ValuationResult>("/api/v1/valuation", {
+    method: "POST", body: JSON.stringify(car), headers: { "Content-Type": "application/json" },
+  });
 }

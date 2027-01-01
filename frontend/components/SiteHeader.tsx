@@ -9,6 +9,7 @@ import { Stars } from "@/components/Plate";
 
 const LINKS = [
   { href: "/", label: "Oportunidades" },
+  { href: "/valorar", label: "Valorar un coche" },
   { href: "/historico", label: "Histórico" },
   { href: "/favoritos", label: "Favoritos" },
   { href: "/busquedas-guardadas", label: "Búsquedas" },

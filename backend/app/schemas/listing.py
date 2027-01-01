@@ -111,3 +111,4 @@ class ListingDetail(ListingListItem):
     also_listed_in: list[dict] = []
     import_breakdown: dict | None = None
     market: dict | None = None
+    offer: dict | None = None

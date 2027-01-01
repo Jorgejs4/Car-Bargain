@@ -57,10 +57,14 @@ class ResaleCosts:
         }
 
 
+def current_rules() -> ResaleRules:
+    """Las del año en curso o, si aún no se han revisado, las últimas."""
+    return _RULES[min(datetime.now(timezone.utc).year, max(_RULES))]
+
+
 def estimate_resale(*, sale_price: float, purchase_price: float) -> ResaleCosts:
     """Costes de vender en España un coche comprado por `purchase_price`."""
-    # Las del año en curso o, si aún no se han revisado, las últimas.
-    rules = _RULES[min(datetime.now(timezone.utc).year, max(_RULES))]
+    rules = current_rules()
     profit = max(sale_price - purchase_price, 0.0)
     return ResaleCosts(
         vat=round(profit * rules.vat_rate / (1 + rules.vat_rate), 2),

@@ -242,3 +242,15 @@ Fuera de España la mejora no está demostrada. Para repetir el entrenamiento:
 `backend/scripts/train_photo_value.py`. Al cambiar los pesos se sube `PHOTO_VALUE_VERSION` y
 el worker vuelve a puntuar todos los anuncios, activos primero. Los que ya no tienen fotos en
 el portal quedan sin nota.
+
+## Precio máximo de compra y coches metidos a mano
+
+- La ficha de cada anuncio y `/valorar` calculan cuánto pagar como máximo para ganar lo que se
+  pida. La cuenta la hace la web (`OfferCalculator.tsx`) con los importes y tipos de
+  `engines/offer.py`.
+- `POST /api/v1/valuation` usa el mismo motor que las oportunidades, cargando solo los
+  comparables de esa marca y modelo. La generación, la carrocería, el motor y el acabado, que el
+  usuario no mete, se toman de lo que tiene la mayoría de los coches parecidos.
+- **Régimen de IVA.** Las oportunidades publicadas suponen REBU. Si un vendedor extranjero factura
+  en régimen general, al revender no se puede aplicar (DGT V1919-23): la calculadora enseña los
+  tres casos. Los anuncios no dicen en cuál está cada vendedor.

@@ -8,6 +8,7 @@ from app.api.routes.internal import router as internal_router
 from app.api.routes.listings import router as listings_router
 from app.api.routes.push import router as push_router
 from app.api.routes.users import router as users_router
+from app.api.routes.valuation import router as valuation_router
 from app.api.routes.vehicles import router as vehicles_router
 from app.core.config import settings
 
@@ -38,6 +39,7 @@ app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(listings_router)
 app.include_router(vehicles_router)
+app.include_router(valuation_router)
 app.include_router(users_router)
 app.include_router(push_router)
 app.include_router(internal_router)
