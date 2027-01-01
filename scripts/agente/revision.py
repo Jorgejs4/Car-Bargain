@@ -12,7 +12,7 @@ from comun import WEB, api_url, get
 SQL_NEON = (
     "select count(*) filter (where status='ACTIVE') activos, "
     "count(*) filter (where created_at > now() - interval '24 hours') nuevos_24h, "
-    "max(created_at) ultimo, pg_database_size(current_database())/1048576 mb from listings"
+    "max(created_at) ultimo, max(updated_at) ultimo_actualizado, pg_database_size(current_database())/1048576 mb from listings"
 )
 LIMITE_UPSTASH = 500_000
 
