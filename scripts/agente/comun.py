@@ -1,5 +1,6 @@
 """Lo que comparten las herramientas del agente. Salida corta: cada línea cuesta tokens."""
 import json
+import os
 import re
 import subprocess
 import urllib.request
@@ -13,6 +14,8 @@ CHROMIUM = "/opt/pw-browsers/chromium"
 
 def api_url() -> str:
     """La misma URL que usa el frontend, para no tenerla escrita dos veces."""
+    if os.environ.get("CARBARGAINS_API"):  # las pruebas en local
+        return os.environ["CARBARGAINS_API"]
     codigo = (RAIZ / "frontend/lib/api.ts").read_text(encoding="utf-8")
     return re.search(r'CANONICAL_API_BASE_URL\s*=\s*"([^"]+)"', codigo).group(1)
 

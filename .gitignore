@@ -36,3 +36,4 @@ Thumbs.db
 # Copias locales con datos y credenciales
 .env.*.backup
 backups/
+.coverage

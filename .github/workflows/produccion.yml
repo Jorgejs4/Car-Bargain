@@ -1,0 +1,31 @@
+name: Comprobar producción
+
+# Prueba diaria como usuario, sin gastar tokens: solo lee (GET y /valuation).
+# Si algo falla, GitHub lo marca en rojo. GitHub apaga los horarios de un repositorio
+# público tras 60 días sin actividad.
+on:
+  schedule:
+    - cron: "42 8 * * *"
+  workflow_dispatch:
+
+jobs:
+  produccion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install playwright pillow
+      - run: playwright install --with-deps chromium
+      - run: |
+          set -o pipefail
+          python scripts/agente/probar_app.py --salida capturas | tee informe.txt
+          grep -q '^0 fallos' informe.txt
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas
+          path: capturas
+          retention-days: 7
