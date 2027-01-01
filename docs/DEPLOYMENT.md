@@ -135,6 +135,17 @@ Un anuncio que no se vuelve a ver en 7 días (`STATUS_UNSEEN_STALE_DAYS`) pasa a
 `STALE` y deja de ofrecerse. No se marca `REMOVED`, porque las búsquedas por
 modelo no recorren todo el portal.
 
+## Entrar con Google (opcional, gratis)
+
+1. En <https://console.cloud.google.com/auth/clients>, crear un cliente de tipo
+   **Aplicación web**.
+2. En **Orígenes de JavaScript autorizados**: la URL de la web
+   (`https://car-bargains-frontend.vercel.app`) y, para probar en local, `http://localhost` y
+   `http://localhost:3000`. No hacen falta URI de redirección ni el secreto del cliente.
+3. Poner el ID de cliente en la variable `GOOGLE_CLIENT_ID` de la API en Northflank.
+
+Sin la variable, el botón no aparece y el acceso con contraseña sigue igual.
+
 ## Vercel: la web
 
 `frontend/vercel.json` ejecuta la web en Londres (`lhr1`), junto a la API de Northflank. Por

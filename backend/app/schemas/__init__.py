@@ -1,5 +1,12 @@
 from app.schemas.alert import AlertPreferenceBase, AlertPreferenceRead, NotificationRead
-from app.schemas.auth import AuthResponse, LoginRequest, RegisterRequest, UserRead
+from app.schemas.auth import (
+    AuthResponse,
+    GoogleConfig,
+    GoogleLoginRequest,
+    LoginRequest,
+    RegisterRequest,
+    UserRead,
+)
 from app.schemas.listing import (
     ListingDetail,
     ListingListItem,
@@ -24,6 +31,8 @@ __all__ = [
     "AlertPreferenceRead",
     "AuthResponse",
     "FavoriteRead",
+    "GoogleConfig",
+    "GoogleLoginRequest",
     "ListingDetail",
     "ListingEventRead",
     "ListingEventType",

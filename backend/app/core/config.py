@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     secret_key: str = "dev-secret-change-me"
 
+    # «Entrar con Google»: ID de cliente web de Google Cloud (no es secreto). Vacío → sin botón.
+    google_client_id: str | None = None
+
     r2_endpoint: str | None = None
     r2_access_key: str | None = None
     r2_secret_key: str | None = None
