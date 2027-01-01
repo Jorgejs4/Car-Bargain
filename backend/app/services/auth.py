@@ -17,6 +17,8 @@ from app.db.session import get_db
 from app.models import User
 
 _ITERATIONS = 310_000
+# Cuentas sin contraseña: se entra con Google y ninguna contraseña coincide.
+NO_PASSWORD = "google"
 _bearer = HTTPBearer(auto_error=False)
 
 
@@ -48,8 +50,10 @@ def _encode_part(value: dict) -> str:
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def create_access_token(user: User) -> str:
+def create_access_token(user: User, *, via_google: bool = False) -> str:
     payload = {"sub": str(user.id), "email": user.email, "exp": int(time.time()) + 60 * 60 * 24 * 30}
+    if via_google:
+        payload["via"] = "google"
     header = _encode_part({"alg": "HS256", "typ": "JWT"})
     body = _encode_part(payload)
     signature = hmac.new(settings.secret_key.encode(), f"{header}.{body}".encode(), hashlib.sha256).digest()
@@ -81,6 +85,9 @@ def get_current_user(
     user = db.get(User, int(payload["sub"]))
     if user is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Usuario no encontrado")
+    # Al quitar la contraseña caducan las sesiones que se abrieron con ella.
+    if user.password_hash == NO_PASSWORD and payload.get("via") != "google":
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Sesión no válida")
     return user
 
 
