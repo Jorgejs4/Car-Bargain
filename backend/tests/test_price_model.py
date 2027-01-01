@@ -6,8 +6,8 @@ from dataclasses import replace
 
 import pytest
 from app.engines import price_model
-from app.engines.price_model import PriceModel
-from app.engines.valuation import MarketModels, MarketRow, analyze
+from app.engines.price_model import Estimate, PriceModel
+from app.engines.valuation import MarketModels, MarketRow, _learned_valuation, analyze
 
 LEVEL = {"ES": 1.10, "DE": 1.0, "FR": 1.05}
 
@@ -129,3 +129,14 @@ def test_large_models_keep_cars_of_every_country(market, monkeypatch) -> None:
     countries = [car.country for car in market if car.listing_id in model._position]
     assert len(countries) == 30
     assert countries.count("ES") == 6
+
+
+@pytest.mark.parametrize(("sd", "sells"), [(0.13, True), (0.14, False)])
+def test_sale_price_only_with_a_small_expected_error(sd: float, sells: bool) -> None:
+    estimate = Estimate(math.log(20_000), math.log(20_000), sd)
+
+    value = _learned_valuation([estimate], comparables=10, everywhere=40)
+
+    assert (value.sale_value is not None) is sells
+    if sells:  # la duda se descuenta entera del precio de venta
+        assert value.sale_value == pytest.approx(20_000 * math.exp(-sd))

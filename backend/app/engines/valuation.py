@@ -56,7 +56,7 @@ from app.services.photo_value import PHOTO_VALUE_VERSION
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "market-v10"
+MODEL_VERSION = "market-v11"
 
 CONFIDENCE_HIGH = "high"
 CONFIDENCE_MEDIUM = "medium"
@@ -84,7 +84,9 @@ _MAX_SALE_SPREAD = 0.25
 # dónde se enseña un valor, se da por fiable y se calcula un margen con él.
 _MAX_SD = 0.17
 _HIGH_CONFIDENCE_SD = 0.09
-_MAX_SALE_SD = 0.11
+# El de la venta se midió ocultando anuncios: del 11 % al 13 % casi no se pierde más (la venta
+# ya descuenta ese error entero); a partir del 13 % las pérdidas se doblan.
+_MAX_SALE_SD = 0.13
 # La venta descuenta un error esperado entero: 4 de cada 5 anuncios piden más. Con menos
 # descuento, demasiadas oportunidades perdían dinero (medido en docs/MODELOS_DE_MERCADO.md).
 _SALE_SDS = 1.0

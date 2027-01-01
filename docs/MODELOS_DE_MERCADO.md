@@ -24,7 +24,7 @@ versión, combustible, cambio, vendedor, nota de las fotos y ficha técnica del 
 revés: solo pone de su parte su nivel de precios.
 
 - Cada valor lleva su **error esperado**. Por encima del 17 % no se enseña; con el 9 % o menos
-  la confianza es alta; para dar precio de venta y margen no puede pasar del 11 %. Además hacen
+  la confianza es alta; para dar precio de venta y margen no puede pasar del 13 %. Además hacen
   falta 3 comparables entre todos los países, y 8 para la venta.
 - El **precio de venta** es siempre el de un profesional, aunque el coche sea de un particular:
   piden cerca de un 6,5 % menos y quien importa vende con IVA y garantía.
@@ -92,7 +92,7 @@ aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
 
 - La venta es **prudente**: al valor se le resta un error esperado entero, y queda un precio
   que mejora a cuatro de cada cinco coches parecidos en España, con las reparaciones
-  descontadas. Solo es oportunidad si aun así deja dinero. Exige un error esperado del 11 % o
+  descontadas. Solo es oportunidad si aun así deja dinero. Exige un error esperado del 13 % o
   menos; en los modelos con menos de 30 anuncios, 8 comparables (`MIN_SALE_COMPARABLES`), 4 de ellos muy parecidos en año y potencia, y que la mitad
   central de sus precios, ya ajustados, no ocupe más del 25 % del valor. Si no, no hay margen.
 - Cuánto restar se midió el 28 de diciembre de 2026 con 5.369 coches de profesionales en España
@@ -107,6 +107,21 @@ aplicación (orden, filtros, tarjetas y avisos) usa la misma cuenta,
 
   Con los 11.695 anuncios activos de ese día, el cambio (y la regla de precio sospechoso)
   deja 143 oportunidades de 310. Es una simulación contra precios de anuncio: sin ventas cerradas no se sabe la cifra real.
+- El tope del error esperado subió del 11 % al 13 % el 1 de enero de 2027 para valorar más
+  coches importados, que suelen ser más viejos y con más kilómetros. Medido con 15.196 anuncios
+  de profesionales en España, ocultando cada uno, y la misma simulación de compra fuera:
+
+  | Error esperado | Anuncios | Fallo mediano | Fallo > 20 % | Oportunidades que pierden |
+  | --- | --- | --- | --- | --- |
+  | hasta 9 % | 10.186 | 3,8 % | 2,3 % | 2,4 % |
+  | 9 a 11 % | 2.023 | 5,8 % | 4,3 % | 3,0 % |
+  | **11 a 13 %** | 1.221 | 6,0 % | 6,1 % | 3,5 % |
+  | 13 a 15 % | 624 | 7,5 % | 10,3 % | 7,5 % |
+  | 15 a 17 % | 359 | 9,0 % | 18,4 % | 9,8 % |
+
+  Con 28.163 anuncios, los extranjeros con precio de venta en España pasan de 3.262 a 5.855
+  (de 33 % a 60 %) y sus oportunidades de 68 a 114, sin perder ninguna de las anteriores.
+  Es una prueba con coches de España: no hay ventas cerradas para comprobarlo en importados.
 - Motivo de no usar el valor medio (diciembre de 2026, 386 Audi A3 españoles): con menos de 8 comparables
   y la mediana, el margen anunciado era casi el doble del real. Al ordenar por
   margen suben los coches más sobrevalorados, no los mejores.
