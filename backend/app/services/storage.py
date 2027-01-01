@@ -1,7 +1,8 @@
 """Mantiene la base dentro del plan gratuito de Neon.
 
-Al llegar a 1 GB Neon rechaza las escrituras. Antes de eso se borran los anuncios que menos
-aportan, los que hace más que no se ven: primero los que ya no están activos.
+Al llegar a 1 GB Neon rechaza las escrituras. Antes de eso se quita lo repetido que guardaron
+versiones anteriores y, si no basta, se borran los anuncios que menos aportan, los que hace más
+que no se ven: primero los que ya no están activos.
 """
 
 import logging
@@ -20,6 +21,7 @@ from app.models import (
     PhotoAnalysis,
     VehicleMatch,
 )
+from app.services.ingest import IN_COLUMNS
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +39,11 @@ def free_space(session: Session, max_mb: int = settings.database_max_mb) -> dict
     limit = max_mb * _MB
     used = disk = _disk_bytes(session)
     if used > limit:
+        _vacuum(session)
+        used = _data_bytes(session)
+    compacted = 0
+    if used > limit:
+        compacted = _compact(session)
         _vacuum(session)
         used = _data_bytes(session)
     deleted = []
@@ -65,9 +72,50 @@ def free_space(session: Session, max_mb: int = settings.database_max_mb) -> dict
     return {
         "disk_mb": disk // _MB,
         "used_mb": used // _MB,
+        "compacted": compacted,
         "deleted": len(deleted),
         "deleted_active": active,
     }
+
+
+# Claves de `raw_data` cuyo valor ya está en la columna del mismo nombre del snapshot o del
+# anuncio (la ciudad se guarda como `location`).
+_IN_COLUMN = """select e.key from jsonb_each(s.raw_data) e
+    where e.key = any(:columns) and e.value in (
+        to_jsonb(s)->e.key, to_jsonb(l)->e.key,
+        case when e.key = 'city' then to_jsonb(s.location) end)"""
+
+# Un snapshot más nuevo del mismo anuncio.
+_NEWER = """exists (select 1 from listing_snapshots n where n.listing_id = s.listing_id
+    and (n.scraped_at, n.id) > (s.scraped_at, s.id)"""
+
+# Solo se quita lo que está repetido: el valor sigue guardado en otro sitio.
+_COMPACT = (
+    f"""update listing_snapshots s set raw_data = s.raw_data - array({_IN_COLUMN})
+    from listings l where l.id = s.listing_id and jsonb_typeof(s.raw_data) = 'object'
+    and exists ({_IN_COLUMN})""",
+    # Las mismas fotos, en un snapshot más nuevo.
+    f"""update listing_snapshots s set raw_data = s.raw_data - 'image_urls'
+    where jsonb_typeof(s.raw_data->'image_urls') = 'array' and {_NEWER}
+    and (n.raw_data->'image_urls') @> (s.raw_data->'image_urls')
+    and (n.raw_data->'image_urls') <@ (s.raw_data->'image_urls'))""",
+    # El mismo estado declarado, en un snapshot más nuevo.
+    f"""update listing_snapshots s set condition_signals = null
+    where s.condition_signals is not null and {_NEWER}
+    and n.condition_signals = s.condition_signals)""",
+)
+
+
+def _compact(session: Session) -> int:
+    """Quita de los snapshots lo repetido. Devuelve las filas reescritas."""
+    rewritten = sum(
+        session.execute(
+            text(statement), {"columns": sorted(IN_COLUMNS)} if ":columns" in statement else {}
+        ).rowcount
+        for statement in _COMPACT
+    )
+    session.commit()
+    return rewritten
 
 
 def _disk_bytes(session: Session) -> int:
