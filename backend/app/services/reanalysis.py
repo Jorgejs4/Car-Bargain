@@ -18,7 +18,14 @@ from app.services.photo_analysis import evaluate_damage_risk
 
 _BLOCK = 2_000
 # Lo que dice cómo se leyó la ficha, no lo que dice su texto.
-_KEPT = ("source", "detail_fetched", "detail_outdated", "detail_fetch_status", "specs_read")
+_KEPT = (
+    "source",
+    "detail_fetched",
+    "detail_outdated",
+    "detail_fetch_status",
+    "specs_read",
+    "offer_checked",
+)
 
 
 def reanalyze_stored_text(session: Session) -> int:

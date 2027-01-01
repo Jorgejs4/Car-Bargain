@@ -255,7 +255,10 @@ def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
         vehicle, "wltp", "co2EmissionsCombinedWithFallback", "raw"
     )
     weight = re.sub(r"\D", "", _dig(vehicle, "rawData", "emptyWeight", "formatted") or "")  # "1.955 kg"
+    price = _dig(details, "prices", "public", "priceRaw")
     return {
+        "active": details.get("status") != "Inactive",
+        "price": float(price) if isinstance(price, (int, float)) and price > 0 else None,
         "description": html_to_text(details.get("description")),
         "seller_type": seller_type(_dig(details, "seller", "type")),
         "declared": {
@@ -264,6 +267,7 @@ def _autoscout24_detail(state: Any) -> dict[str, Any] | None:
             "accident_free": _dig(damage, "accidentFree"),
             # `False` es también el valor por defecto del portal: solo informa `True`.
             "had_accident": _dig(vehicle, "hadAccident") or None,
+            "repaired_damage": _dig(damage, "hasRepairedDamages") or None,
         },
         "co2_g_km": float(co2) if isinstance(co2, (int, float)) else None,
         "weight_kg": float(weight) if weight else None,
