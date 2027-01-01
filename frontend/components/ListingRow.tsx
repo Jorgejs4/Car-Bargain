@@ -38,6 +38,7 @@ export function ListingRow({ listing }: { listing: ListingListItem }) {
       <CarImage
         src={listing.image_urls?.[0]}
         alt={name}
+        sizes="(min-width: 1280px) 240px, (min-width: 640px) 208px, 65vw"
         className="aspect-[4/3] w-full rounded-md sm:row-span-2 xl:row-span-1"
       />
 

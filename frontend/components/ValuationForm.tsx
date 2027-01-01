@@ -92,9 +92,9 @@ export function ValuationForm() {
                 {COUNTRIES.map((code) => <option key={code} value={code}>{countryName(code)}</option>)}
               </select>
             </Field>
-            {number("price", "Precio que piden (€)", { min: 1 })}
+            {number("price", "Precio que piden (€, opcional)", { min: 1 })}
             {number("power_cv", "Potencia (CV)", { required: true, min: 1, max: 2000 })}
-            {number("co2", "CO₂ (g/km)", { max: 1000, placeholder: "Para el impuesto" })}
+            {number("co2", "CO₂ (g/km, opcional)", { max: 1000, placeholder: "Para el impuesto" })}
             <Field label="Cambio">
               <select name="transmission" className={controlClass} required defaultValue="">
                 <option value="">Elige uno</option>
@@ -102,9 +102,10 @@ export function ValuationForm() {
               </select>
             </Field>
           </div>
-          <Field label="Versión y acabado, como lo escribe el anuncio">
-            <input name="version" className={controlClass} required maxLength={200} placeholder="Por ejemplo, S line 35 TDI" />
+          <Field label="Versión y acabado, como lo escribe el anuncio (opcional)">
+            <input name="version" className={controlClass} maxLength={200} placeholder="Por ejemplo, S line 35 TDI" />
           </Field>
+          <p className="text-sm text-muted">Con la versión es más fácil calcular el precio máximo de compra.</p>
           <button type="submit" className={buttonPrimary} disabled={pending}>{pending ? "Calculando…" : "Valorar"}</button>
         </form>
       </Panel>

@@ -240,6 +240,25 @@ def build_conditions(
     return conditions
 
 
+def model_counts(session: Session, *, status: ListingStatus | None, **filters) -> list[dict]:
+    """Cuántos anuncios deja cada marca y modelo con el resto de filtros puestos.
+
+    Una sola consulta: la web suma los de cada marca.
+    """
+    latest = latest_snapshots()
+    filters.update(brand=None, model=None, variant=None)
+    brand, model = func.lower(Vehicle.brand), func.lower(Vehicle.model)
+    rows = session.execute(
+        select(brand, model, func.count())
+        .select_from(Listing)
+        .outerjoin(latest, latest.c.listing_id == Listing.id)
+        .join(Vehicle, Vehicle.id == Listing.vehicle_id)
+        .where(*build_conditions(latest, status=status, **filters))
+        .group_by(brand, model)
+    )
+    return [{"brand": b, "model": m, "count": n} for b, m, n in rows]
+
+
 def _comparables(listing: Listing) -> int:
     """Anuncios en los que se apoya el valor del coche en su mercado."""
     analysis = listing.market_analysis or {}

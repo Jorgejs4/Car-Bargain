@@ -16,6 +16,7 @@ from app.api.deps import require_internal_key
 from app.db.session import get_db, get_read_db
 from app.models import Listing, ListingEvent, ListingEventType, ListingStatus
 from app.schemas import ListingDetail, ListingListItem
+from app.schemas.listing import ModelCount
 from app.schemas.pagination import Page
 from app.services import listings_query
 
@@ -152,6 +153,16 @@ def historical_listings(
         db, page=page, page_size=page_size, status=None, sort_by=sort_by, sort_order=sort_order, **filters
     )
     return _page(items, total, page, page_size)
+
+
+@router.get("/counts", summary="Anuncios por marca y modelo con los filtros puestos")
+def listing_counts(
+    db: Session = Depends(get_read_db),
+    historical: bool = Query(False, description="Contar el archivo completo, como `/historical`"),
+    filters: dict = Depends(listing_filters),
+) -> list[ModelCount]:
+    status = None if historical else ListingStatus.ACTIVE
+    return listings_query.model_counts(db, status=status, **filters)
 
 
 @router.get("/{listing_id}", response_model=ListingDetail, summary="Detalle de un listing")

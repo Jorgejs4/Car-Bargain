@@ -395,6 +395,18 @@ export async function fetchVehicleMarket(
   return getJson<MarketStats>(`/api/v1/vehicles/${id}/market`, signal);
 }
 
+export interface ModelCount {
+  brand: string;
+  model: string | null;
+  count: number;
+}
+
+/** Anuncios por marca y modelo (en minúsculas) con el resto de filtros puestos. */
+export async function fetchModelCounts(filters: ListingFilters, historical: boolean): Promise<ModelCount[]> {
+  const rest = { ...filters, page: undefined, sort_by: undefined, sort_order: undefined, brand: undefined, model: undefined, variant: undefined, status: undefined };
+  return getJson<ModelCount[]>(`/api/v1/listings/counts${buildQuery({ ...rest, historical: historical || undefined })}`);
+}
+
 export async function fetchBrands(
   signal?: AbortSignal
 ): Promise<string[]> {

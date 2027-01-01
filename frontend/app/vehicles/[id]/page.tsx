@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { cache } from "react";
 import { fetchVehicleDetail, fetchVehicleHistory, fetchVehicleMarket, type MarketStats, type VehicleDetail } from "@/lib/api";
+import { BackLink } from "@/components/BackLink";
 import { StatusBadge } from "@/components/Badge";
 import { Plate } from "@/components/Plate";
 import { PriceChart } from "@/components/PriceChart";
@@ -34,10 +35,10 @@ export default async function VehiclePage({ params }: Props) {
 
   return (
     <Page>
-      <p><Link href="/" className={linkClass}>Volver a oportunidades</Link></p>
+      <p><BackLink /></p>
       <PageHeader title={carName(vehicle)}>{versionLabel(vehicle)}</PageHeader>
 
-      <div className="grid items-start gap-6 lg:grid-cols-2">
+      <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
         <div className="space-y-6">
           <Panel title="Precios en el mercado"><Market market={market} /></Panel>
 
